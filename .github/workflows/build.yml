@@ -51,6 +51,21 @@ jobs:
           path: ~/.android/debug.keystore
           key: halo-test-app-debug-keystore
 
+      # musl.libc.org did not answer (2026-12-15): the same tarball from
+      # Debian's archive (or Buildroot's), checked against the SHA-256
+      # tools/android_build.py pins, which then finds it unpacked
+      - name: musl from a mirror
+        run: |
+          if [ ! -d build/android/third_party/musl-1.2.5 ]; then
+            mkdir -p build/android/third_party
+            cd build/android/third_party
+            curl -fsSL -o musl-1.2.5.tar.gz https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz ||
+              curl -fsSL -o musl-1.2.5.tar.gz https://sources.buildroot.net/musl/musl-1.2.5.tar.gz
+            echo "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4  musl-1.2.5.tar.gz" | sha256sum -c -
+            tar xzf musl-1.2.5.tar.gz
+            rm musl-1.2.5.tar.gz
+          fi
+
       - name: Release
         run: python3 tools/ci_build.py android release
 
