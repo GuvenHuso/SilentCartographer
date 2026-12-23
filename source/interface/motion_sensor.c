@@ -429,18 +429,17 @@ static void motion_sensor_update(
 							displacement.j =
 								center.y -
 								camera_positions[scan_player_index].y;
-							displacement.k =
-								center.z -
-								camera_positions[scan_player_index].z;
+							/* port: the range ignores height, as the original's does (it
+							gives the unit the camera's height first; found by
+							comparison with punpckhdq/halo's matching version) and as
+							update_motion_sensor's does. Counted here, it dropped units
+							well above or below a campaign player. */
+							displacement.k = 0.0f;
 
 							/* test the range before taking a blip slot in multiplayer
 							too: with the native builds' larger sessions, units out of
 							range would otherwise fill the slots (update_motion_sensor
-							only drops them later) and crowd nearby ones out. Like that
-							test, the multiplayer range ignores height. */
-							if (game_engine_running())
-								displacement.k = 0.0f;
-
+							only drops them later) and crowd nearby ones out. */
 							if (magnitude_squared3d(&displacement) <=
 								hud_globals->defaults.motion_sensor_range *
 									hud_globals->defaults.motion_sensor_range)
