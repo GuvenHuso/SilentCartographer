@@ -209,6 +209,10 @@ int master_list_read_defaults(char (*urls)[MASTER_LIST_URL_SIZE], unsigned char 
 	{
 		{ "https://master.opencommunityedition.com",
 			"ed25519:89f4eda71229f11f3538679f49ef7fb0c2b407b380093f7f4fe02105b92225aa" },
+		{ "https://ocemaster.halobase.net",
+			"ed25519:1d018c4d1e182585948cd807f19133122c1a1484a74dcffa7792d18012573459" },
+		{ "https://masterce.unicade.io",
+			"ed25519:22aa04b7cf041af39c2e9765b5da10989254ed49fa23b730cd90e6d36a0a411a" },
 	};
 	int index, count = 0;
 
@@ -567,7 +571,7 @@ static int take_list(const char *body, unsigned long size, const unsigned char *
 		int entry = server_json_element(&document, servers, index);
 		char listing_text[600];
 		unsigned char listing[MAXIMUM_LISTING];
-		char publisher[64] = "", region[32] = "";
+		char publisher[64] = "", region[32] = "", server_id[17];
 		double version = 0;
 		int listing_size, character, dedicated;
 
@@ -602,8 +606,13 @@ static int take_list(const char *body, unsigned long size, const unsigned char *
 				region[character] = '?';
 		}
 		region[P2P_LISTING_REGION_SIZE] = 0;
+		if (!server_json_get_string(&document, server_json_member(&document, entry, "id"), server_id,
+			sizeof(server_id)) || strspn(server_id, "0123456789abcdef") != 16)
+		{
+			server_id[0] = 0;
+		}
 		taken += p2p_lobby_take_master_listing(listing, listing_size, publisher, region, (int)version, dedicated,
-			master_key_id);
+			master_key_id, server_id);
 	}
 	server_json_document_free(&document);
 	return taken;

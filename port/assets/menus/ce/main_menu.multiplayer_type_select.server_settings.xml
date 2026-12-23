@@ -6,28 +6,31 @@
 		<on event="back" run="gamespy back handler"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/header_server_settings"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/options_menu"/>
+		<child widget="main_menu/new_select/scroll_up_arrow" x="572" y="79"/>
+		<child widget="main_menu/new_select/scroll_down_arrow" x="572" y="321"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/header_server_settings" controller="1" left="35" top="11" width="605" height="59" bitmap="main_menu/multiplayer_type_select/server_settings/header_server_settings">
 	</widget>
-	<widget name="main_menu/multiplayer_type_select/server_settings/help" type="text" controller="1" left="68" top="366" width="482" height="60" string_list="main_menu/multiplayer_type_select/server_settings/help_strings" font="ui\large_ui" color="#FFFFFFFF">
+	<widget name="main_menu/multiplayer_type_select/server_settings/help" type="text" controller="1" left="68" top="366" width="482" height="48" string_list="main_menu/multiplayer_type_select/server_settings/help_strings" font="ui\small_ui" color="#FFFFFFFF">
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/options_menu" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_children" description="main_menu/multiplayer_type_select/server_settings/help">
 		<data input="server settings update"/>
+		<on event="created" run="net server defer start"/>
 		<on event="created" run="server settings init"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_server_name" x="54" y="73"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_max_players" x="54" y="97"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_invite" x="54" y="121"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_listing" x="54" y="145"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_password" x="54" y="169"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_map_share_options" x="54" y="193"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_coop_options" x="54" y="217"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_voice_options" x="54" y="241"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_game_type" x="54" y="217"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_player_options" x="54" y="241"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_item_options" x="54" y="265"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_vehicle_options" x="54" y="289"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_indicator_options" x="54" y="313"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/op_team_options" x="54" y="337"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_max_players" x="54" y="103"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_invite" x="54" y="133"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_listing" x="54" y="163"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_password" x="54" y="193"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_map_share_options" x="54" y="223"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_coop_options" x="54" y="253"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_voice_options" x="54" y="283"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_game_type" x="54" y="253"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_player_options" x="54" y="283"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_item_options" x="54" y="313"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_vehicle_options" x="54" y="343"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_indicator_options" x="54" y="373"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_team_options" x="54" y="403"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/button_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
@@ -221,7 +224,7 @@
 		<string text="Team wipes, friendly fire, enemies and collisions,\nfor this game."/>
 		<string text="Voice chat, text chat and votes to kick a player,\nfor this game."/>
 		<string text="Players from the Server Browser must type it to\njoin (an invite link needs none). Enter sets it."/>
-		<string text="Sending players who join without the game's\nCustom Edition map the map, and how fast."/>
+		<string text="Sharing Custom Edition maps and MCC packages\nwith joining players, and how fast."/>
 		<string text="Listed for everyone through the brokers, and on\nthe master servers with your publisher key."/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
@@ -230,20 +233,21 @@
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/header_coop_options" controller="1" left="35" top="11" width="363" height="59" bitmap="main_menu/multiplayer_type_select/server_settings/coop_options/header_coop_options">
 	</widget>
-	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_help" type="text" controller="1" left="68" top="341" width="482" height="79" string_list="main_menu/multiplayer_type_select/server_settings/coop_options/cap_coop_options" font="ui\large_ui" color="#FFFFFFFF">
+	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_help" type="text" controller="1" left="68" top="356" width="482" height="58" string_list="main_menu/multiplayer_type_select/server_settings/coop_options/cap_coop_options" font="ui\small_ui" color="#FFFFFFFF">
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_menu" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_children" description="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_help">
 		<data input="game settings lists text update"/>
 		<on event="created" run="port setup options init"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_friendly_fire" x="54" y="73"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_extra_enemies" x="54" y="102"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_extra_pickups" x="54" y="131"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_extra_vehicles" x="54" y="160"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_enemies_multiplier" x="54" y="189"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_enemies_per_player" x="54" y="218"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_player_collisions" x="54" y="247"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_ally_friendly_fire" x="54" y="276"/>
-		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_team_wipe" x="54" y="305"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_extra_enemies" x="54" y="101"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_extra_pickups" x="54" y="129"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_extra_vehicles" x="54" y="157"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_enemies_multiplier" x="54" y="185"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_enemies_per_player" x="54" y="213"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_player_collisions" x="54" y="241"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_ally_friendly_fire" x="54" y="269"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_team_wipe" x="54" y="297"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_vehicle_riding" x="54" y="325"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_button_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_button_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
@@ -385,6 +389,19 @@
 		<string text="REVERT CHECKPOINT"/>
 		<string text="RESPAWN ONLY"/>
 	</strings>
+	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/op_coop_vehicle_riding" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/coop_vehicle_riding_label"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/coop_vehicle_riding_spinner" x="286" y="1"/>
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_vehicle_riding_label" type="text" controller="1" width="300" height="22" string_list="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_labels" string_index="9" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_vehicle_riding_spinner" type="spinner" top="2" width="206" height="20" flags="pass_unhandled_to_focused_child left_right_tabs_items" string_list="main_menu/multiplayer_type_select/server_settings/coop_options/var_coop_vehicle_riding" font="ui\large_ui" color="#FF2896FF" align="center" text_y="4" list_flags="items_from_strings" header_bitmap="bitmaps/arrow_sm_left" footer_bitmap="bitmaps/arrow_sm_right" header_bounds="7 -13 19 -7" footer_bounds="7 208 19 214">
+		<on event="left_mouse" run="mouse spinner 1wide click"/>
+	</widget>
+	<strings name="main_menu/multiplayer_type_select/server_settings/coop_options/var_coop_vehicle_riding">
+		<string text="ON"/>
+		<string text="OFF"/>
+	</strings>
 	<strings name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_labels">
 		<string text="FRIENDLY FIRE:"/>
 		<string text="EXTRA ENEMIES:"/>
@@ -395,6 +412,7 @@
 		<string text="PLAYER COLLISIONS:"/>
 		<string text="ALLY FRIENDLY FIRE:"/>
 		<string text="TEAM WIPE:"/>
+		<string text="VEHICLE RIDING:"/>
 	</strings>
 	<strings name="main_menu/multiplayer_type_select/server_settings/coop_options/cap_coop_options">
 		<string text="Players can not be hurt by weapons and explosives\nfired by the other players."/>
@@ -407,8 +425,8 @@
 		<string text="Pickups grow with the players: by the value of\n'Per Player' for each player past the first."/>
 		<string text="Pickups use 'Multiplier', up to eight times as many,\nhowever many players there are."/>
 		<string text="Pickups are as the campaign has them."/>
-		<string text="Vehicles respawn after being driven a short distance\nbased on the number of players: by two thirds the value of\n'Per Player' for each player past the first."/>
-		<string text="Vehicles respawn after being driven a short distance,\nwith extra copies equal to ('Multiplier' - 1) * 2/3,\nrounded down, however many players there are."/>
+		<string text="Vehicles respawn after a short drive. Each player past the first\nadds two thirds of the 'Per Player' amount in extra vehicles."/>
+		<string text="After a short drive, vehicles respawn with ('Multiplier' - 1) * 2/3\nextra copies, rounded down, regardless of player count."/>
 		<string text="Vehicles are as the campaign has them."/>
 		<string text="Static amounts for the options set to this mode.\nPickups are capped at eight times as many."/>
 		<string text="Static amounts for the options set to this mode.\nPickups are capped at eight times as many."/>
@@ -424,9 +442,11 @@
 		<string text="Players walk through each other, so that no one\nblocks a doorway. The AI's characters still block."/>
 		<string text="Players can hurt and kill their AI allies, as in\nthe campaign."/>
 		<string text="Players can not hurt their AI allies, so that no\none can kill Keyes or the Marines a level needs."/>
-		<string text="Private games revert the checkpoint; public games\nonly respawn. A changed team or missing save\nalways uses respawn only."/>
+		<string text="Private games revert the checkpoint; public games only respawn.\nA changed team or missing save always uses respawn only."/>
 		<string text="Revert the checkpoint after everyone dies. A changed\nteam or missing save uses respawn only."/>
 		<string text="Respawn at checkpoint positions after everyone dies.\nThe world keeps its progress."/>
+		<string text="Players standing on a vehicle are carried by it.\nOff: as the original game, riders slide off."/>
+		<string text="Players standing on a vehicle are carried by it.\nOff: as the original game, riders slide off."/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/voice_options/voice_options_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<child widget="main_menu/multiplayer_type_select/server_settings/voice_options/header_voice_options"/>
@@ -579,8 +599,8 @@
 		<string text="Players 150 metres apart or less are near\nfor voice chat."/>
 		<string text="Players can vote to kick a player, from the\nscoreboard."/>
 		<string text="Players cannot vote to kick anyone."/>
-		<string text="Players can type to each other; lines with links\nare refused. Off in a public internet game."/>
-		<string text="Players can type to each other, links too. Off\nin a public internet game."/>
+		<string text="Players can type to each other; lines with links\nare refused."/>
+		<string text="Players can type to each other, links too."/>
 		<string text="No text chat in the game."/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/map_share_options/map_share_options_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
@@ -639,14 +659,20 @@
 		<string text="8 MB/S"/>
 		<string text="16 MB/S"/>
 		<string text="20 MB/S"/>
+		<string text="50 MB/S"/>
+		<string text="100 MB/S"/>
+		<string text="250 MB/S"/>
 	</strings>
 	<strings name="main_menu/multiplayer_type_select/server_settings/map_share_options/map_share_options_labels">
 		<string text="SHARE MAPS:"/>
 		<string text="UPLOAD LIMIT:"/>
 	</strings>
 	<strings name="main_menu/multiplayer_type_select/server_settings/map_share_options/cap_map_share_options">
-		<string text="Players who join without the map download it\nfrom you and the other players."/>
+		<string text="Share CE maps and MCC packages automatically.\nMCC base resources must be installed locally."/>
 		<string text="Players who join without the map cannot play."/>
+		<string text="The most you send of maps, so that the game\nkeeps the rest of your upload."/>
+		<string text="The most you send of maps, so that the game\nkeeps the rest of your upload."/>
+		<string text="The most you send of maps, so that the game\nkeeps the rest of your upload."/>
 		<string text="The most you send of maps, so that the game\nkeeps the rest of your upload."/>
 		<string text="The most you send of maps, so that the game\nkeeps the rest of your upload."/>
 		<string text="The most you send of maps, so that the game\nkeeps the rest of your upload."/>

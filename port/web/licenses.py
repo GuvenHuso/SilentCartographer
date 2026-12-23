@@ -13,19 +13,22 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 
 # what each notice is for, and its file
 NOTICES = [
+    ("DualSense trigger effect packing (John Nielk1 Klein)", "port/third_party/dualsense/TriggerEffectGenerator-LICENSE.txt"),
     ("Expat (the menus' XML)", "port/third_party/expat/COPYING"),
-    ("Opus (voice chat's codec)", "port/third_party/opus/COPYING"),
+    ("Opus (voice chat's and the talking timer's codec)", "port/third_party/opus/COPYING"),
     ("zlib", "port/third_party/zlib/LICENSE"),
     ("KCP (internet play's streams)", "port/third_party/kcp/LICENSE"),
     ("Monocypher (internet play's signatures)", "port/third_party/monocypher/LICENCE.md"),
     ("tomlc17 (config.toml, mod.toml, load_order.toml)", "port/third_party/tomlc17/LICENSE"),
     ("musl (the maths functions)", "port/third_party/musl-math/COPYRIGHT"),
-    ("stb_vorbis (Custom Edition maps' and mods' sounds)", "port/third_party/stb_vorbis/LICENSE"),
+    ("bcdec (MCC texture decoding)", "port/third_party/bcdec/LICENSE"),
+    ("stb_vorbis (Custom Edition, mod and MCC sounds)", "port/third_party/stb_vorbis/LICENSE"),
     ("jsmn (the server browser's lists of servers)", "port/third_party/jsmn/LICENSE"),
     ("Overpass (the menus' text and the page's)", "port/assets/fonts/Overpass-OFL.txt"),
     ("OpenCE (the title font, from Newtown)", "port/assets/fonts/OpenCE-OFL.txt"),
     ("Newtown", "port/assets/fonts/Newtown-LICENSE.txt"),
     ("Lucide (voice chat's speaker icons, the Mods menu's warning icons)", "port/assets/icons/lucide/LICENSE"),
+    ("Rose on Toast (the talking timer's voice)", "port/assets/sound/talking_timer/LICENSE"),
 ]
 
 

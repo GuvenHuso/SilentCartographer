@@ -49,6 +49,10 @@ struct custom_edition_load_report;
 struct scenario_object_datum;
 struct structure_bsp;
 
+/* ---------- prototypes/CUSTOM_EDITION_ERRORS.C */
+
+boolean custom_edition_load_failed(char const *name, boolean network);
+
 /* ---------- prototypes/CUSTOM_EDITION_CACHE.C */
 
 /* Whether a tag of the Custom Edition map loaded is one of Halo PC's own, as
@@ -253,8 +257,10 @@ the samples go. */
 boolean custom_edition_sounds_decode(
 	byte *tag_cache,
 	unsigned long loaded_bytes,
+	long tag_count,
 	long decoded_offset,
-	unsigned long decoded_limit);
+	unsigned long decoded_limit,
+	void (*progress)(long done, long total));
 /* The samples `data` (`data_bytes` of them) of a sound permutation of
 `compression` (16-bit PCM, little-endian or `big_endian`; Xbox ADPCM; Ogg
 Vorbis), `channels` channels at `rate`, encoded as Xbox ADPCM at
@@ -291,6 +297,9 @@ void custom_edition_bitmap_pixels_arrived(
 	long tag_index,
 	long offset,
 	void *pixels);
+
+struct D3DBaseTexture;
+boolean custom_edition_bitmap_hardware_format(struct bitmap_data *bitmap, struct D3DBaseTexture *texture);
 
 /* ---------- prototypes/CUSTOM_EDITION_SCRIPTS.C */
 

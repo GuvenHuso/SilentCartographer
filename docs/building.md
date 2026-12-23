@@ -19,8 +19,8 @@ To build the game:
 
 | Target | Result |
 | --- | --- |
-| `ninja linux` | `build/linux/halo` |
-| `ninja windows` (on Windows, or on Linux after `configure.py --windows-cross`) | `build/windows/halo.exe` and `SDL3.dll` |
+| `ninja linux` | `build/linux/opence` (and `halo`, which starts it) |
+| `ninja windows` (on Windows, or on Linux after `configure.py --windows-cross`) | `build/windows/OpenCE.exe` (and `halo.exe`, which starts it) and `SDL3.dll` |
 | `ninja android_apk` | `port/android/app/build/outputs/apk/debug/app-debug.apk` |
 | `ninja web` | `build/web/site/`, the web site (`python tools/web_serve.py` serves it; SilentCartographer does not release it) |
 
@@ -105,7 +105,7 @@ A profiling build records where the game spends its time.
 The game writes numbered `.part<n>.json` files under `profiles/` in its data root
 and logs their paths. Parts are retained after the recording stops. Logs go to
 standard error; a Windows release build without standard error writes them to
-`halo.log` next to `halo.exe`.
+`halo.log` next to `OpenCE.exe`.
 
 `tools/net_report.py` is a helper for developers. Enter
 `python tools/net_report.py <recording.part1.json>` to read a recording

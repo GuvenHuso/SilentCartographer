@@ -28,6 +28,10 @@ enum
 	_game_variant_always_invisible_bit,
 	/* (the starting equipment: generic, else the map's) */
 	_game_variant_generic_starting_equipment_bit,
+	/* port: players standing on a vehicle are carried by it (the gametype's VEHICLE RIDING: vehicle_riding.c) */
+	_game_variant_vehicle_riding_bit,
+	/* port: players can enter a vehicle occupied by an opponent */
+	_game_variant_enemy_vehicle_entry_bit,
 };
 
 enum game_engine_type
@@ -222,13 +226,15 @@ enum
 };
 
 /* port: OpenCE's gametypes (port/linux/game/game_modes.c): a mode's rules
-over its game engine's (Slayer's), and Hardcore's over any */
+over its game engine's (Slayer's; Headhunter's King's), and Hardcore's over
+any */
 enum
 {
 	_game_mode_none = 0,
 	_game_mode_swat,
 	_game_mode_infection,
 	_game_mode_gun_game,
+	_game_mode_headhunter,
 	NUMBER_OF_GAME_MODES
 };
 
@@ -240,6 +246,16 @@ enum
 	_gun_game_order_weakest_first,
 	_gun_game_order_random,
 	NUMBER_OF_GUN_GAME_ORDERS
+};
+
+/* port: a gametype's starting grenades of a kind (game_variant_options):
+the game's own, else one more than the count, so that the zero an older
+build leaves in that byte is the game's own */
+enum
+{
+	_starting_grenades_game = 0,
+	MAXIMUM_STARTING_GRENADES = 4,
+	NUMBER_OF_STARTING_GRENADES_VALUES = MAXIMUM_STARTING_GRENADES + 2
 };
 
 /* (the starting equipment, generic or the map's, is the variant's own:
@@ -289,7 +305,14 @@ struct game_variant_options
 	of their own team (game_engine_get_starting_location_rating). Taken from
 	reserved, which older builds zero and ignore: the host alone picks spawns */
 	boolean force_team_spawns;
-	byte reserved[5];
+	/* port: Item Options' FRAG GRENADES and PLASMA GRENADES: what each player
+	spawns with (_starting_grenades_game, or the count plus one), over the
+	player count's, the weapon set's and the map's. Taken from reserved, which
+	older builds zero and ignore: the host alone spawns players and sends
+	their grenades */
+	byte starting_fragmentation_grenades;
+	byte starting_plasma_grenades;
+	byte reserved[3];
 };
 
 typedef char verify_game_variant_options_size[sizeof(struct game_variant_options) == 0x2C ? 1 : -1];
@@ -455,6 +478,15 @@ void game_engine_state_message(
 void game_engine_player_depower_active_camo(
 	long player_index);
 
+/* port: a change of team from the pause menu resets the player's gametype score */
+void game_engine_player_reset_score(long player_index);
+
+/* port: each gametype owns its team scores. */
+long ctf_get_team_score(long team_index);
+long slayer_get_team_score(long team_index);
+long oddball_get_team_score(long team_index);
+long king_get_team_score(long team_index);
+long race_get_team_score(long team_index);
 long game_engine_get_team_score(
 	long team_index);
 

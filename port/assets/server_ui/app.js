@@ -41,13 +41,13 @@ const ENGINES = {
   ffa: 'slayer', ffa_slayer: 'slayer', teamslayer: 'slayer', tslayer: 'slayer', koth: 'king', team_koth: 'king',
   iron_ctf: 'ctf', teamrace: 'race', teamoddball: 'oddball',
   swat: 'slayer', infection: 'slayer', gun_game: 'slayer', hardcore: 'slayer', hardcore_ctf: 'ctf',
-  hardcore_oddball: 'oddball', hardcore_king: 'king',
+  hardcore_oddball: 'oddball', hardcore_king: 'king', headhunter: 'king', team_headhunter: 'king',
 };
 // the settings the server's own console alone changes (server_commands.c's
 // owner_settings): the page's admin is refused them
 const OWNER_SETTINGS = ['server.status_file', 'server.auto_update', 'server.log_addresses'];
 const SESSION_REFRESH = 5 * 60 * 1000;
-const PLAYER_COMMANDS = ['tell', 'kick', 'ban', 'mute', 'unmute'];
+const PLAYER_COMMANDS = ['tell', 'kick', 'ban', 'mute', 'unmute', 'sv_op', 'sv_deop'];
 const LOG_LINES = 2048;
 const SPARK_WINDOW = 600000;
 
@@ -240,6 +240,8 @@ function describeEvent(event, players) {
     unban: ['moderation', `${event.name} unbanned${by}`],
     mute: ['moderation', `${event.name} muted${by}`],
     unmute: ['moderation', `${event.name} unmuted${by}`],
+    op: ['moderation', `${event.name} made an OP${by}`],
+    deop: ['moderation', `${event.name} no longer an OP${by}`],
     speed_hack: ['bad', `Speed hack: machine ${event.machine} (${[].concat(event.names || []).join(', ')}) at ${event.rate}×`],
     master: [event.listed ? 'master' : 'bad', `${event.url}: ${event.probe}${event.message ? ', ' + event.message : ''}`],
     warning: ['bad', event.text],
@@ -255,15 +257,23 @@ function describeEvent(event, players) {
 
 // ---------- the rotation's entries: map[:gametype[+rule=value…]]
 
+function entryText(value) {
+  const text = String(value || '').trim();
+  const colon = text.indexOf(':');
+  return colon < 0 ? text : text.slice(0, colon).trim() + ':' + text.slice(colon + 1).replace(/\s+/g, '');
+}
+
 function parseEntryText(text) {
-  const match = /^([^:+\s]+)(?::([^+\s]+)((?:\+[^+\s]+)*))?$/.exec(String(text).trim());
+  const match = /^([^:]+?)(?::([^+\s]+)((?:\+[^+\s]+)*))?$/.exec(entryText(text));
   if (!match) return null;
+  const map = match[1].trim();
+  if (!map || (/[\s+]/.test(map) && !/^mcc_maps[\\/]/i.test(map))) return null;
   const rules = {};
   for (const rule of (match[3] || '').split('+').filter(Boolean)) {
     const [key, value = ''] = rule.split('=');
     rules[key] = /^-?\d+$/.test(value) ? Number(value) : value === 'true' ? true : value === 'false' ? false : value;
   }
-  return { map: match[1], gametype: match[2] || '', rules };
+  return { map, gametype: match[2] || '', rules };
 }
 
 // "score=50 time=15" or "+score=50+time=15": an entry's rules
@@ -277,6 +287,8 @@ function rulesText(text) {
 // a map of /api/maps as the rotation names it
 function mapToken(map) {
   if (!map) return '';
+  if (map.kind === 'mcc') return map.level ||
+    (/^mcc_maps[\\/]/i.test(map.name) ? map.name : 'mcc_maps\\' + map.name);
   return map.kind === 'custom' && !/^custom_maps\\/.test(map.name) ? 'custom_maps\\' + map.name : map.name;
 }
 
@@ -288,9 +300,10 @@ const titleOf = (map) => String((map && (map.title || map.name)) || '');
 // entry's whole text when it has rules (sv_map takes a rotation entry,
 // map:gametype+rule=value, as its map)
 function playBody(entry) {
-  const text = String(entry.text || '').replace(/\s+/g, '');
+  const text = entryText(entry.text);
   if (entry.gametype && (text.includes('+') || Object.keys(entry.rules || {}).length)) return { map: text };
-  return entry.gametype ? { map: entry.map, gametype: entry.gametype } : { map: entry.map };
+  const map = (parseEntryText(text) || entry).map;
+  return entry.gametype ? { map, gametype: entry.gametype } : { map };
 }
 
 function makeEntry(map, gametype, rules) {
@@ -805,6 +818,21 @@ function startPage(root) {
         () => send(Number(minutes.value) ? { minutes: Number(minutes.value) } : {}));
     } else if (action === 'unmute') {
       ask(`Unmute ${who}?`, para('Their chat and voice reach everyone again.'), 'Unmute', () => send());
+    } else if (action === 'op') {
+      // (the code once, in a dialog of its own: the server keeps only its hash)
+      ask(`Make ${who} an OP?`, para('You get a code for them, to say as !op <code> in the chat after joining. ' +
+        'While signed in, no vote can kick them, and they get chat commands.'), 'Make OP', async () => {
+        const result = await send();
+        if (!result.ok) return result;
+        const lines = (result.data && result.data.lines) || [];
+        setTimeout(() => ask(`${player.name}'s OP code`, [para(lines.join(' ')),
+          para('Give it to them privately: they say it after each join. It is shown here alone, and only now; ' +
+            'sv_op on them again gives a new one.')],
+        'Done', () => ({ ok: true })), 0);
+        return { ok: true, data: {} };
+      });
+    } else if (action === 'deop') {
+      ask(`Remove OP from ${who}?`, para('They become a normal player again.'), 'Remove OP', () => send());
     } else {
       const text = h('input', { maxLength: 127, required: true, placeholder: 'A notice on their screen' });
       ask(`Tell ${who}`, h('label', {}, ['Notice', text]), 'Send', () => send({ text: text.value }));
@@ -813,6 +841,7 @@ function startPage(root) {
 
   function renderPlayers() {
     const moderator = roleAtLeast(page.role, 'moderator');
+    const admin = roleAtLeast(page.role, 'admin');
     const hidden = 'Only for the owner, or with server.log_addresses';
     const rows = [];
     for (const player of page.players) {
@@ -822,6 +851,7 @@ function startPage(root) {
       rows.push(h('tr', { class: player.muted ? 'muted' : null }, [
         cell('Slot', String(player.slot)),
         cell('Name', h('span', {}, [h('span', { class: 'team team-' + player.team }), player.name,
+          player.op && h('span', { class: 'badge', text: 'OP' }),
           player.muted && h('span', { class: 'badge', text: 'muted' })])),
         cell('Team', teamName(player.team)), cell('Score', String(player.score)),
         cell('K/D/A', `${player.kills}/${player.deaths}/${player.assists}`), cell('Ping', Number.isFinite(player.ping) ? `${player.ping} ms` : '–'),
@@ -832,6 +862,8 @@ function startPage(root) {
             renderPlayers();
           }),
           act('kick', 'Kick', 'danger'), act('ban', 'Ban', 'danger'),
+          small(player.op ? 'Remove OP' : 'Make OP', admin, () => playerAction(player, player.op ? 'deop' : 'op'), null,
+            admin ? `${player.op ? 'Remove OP from' : 'Make OP'} slot ${player.slot}, ${player.name}` : 'Needs the admin role'),
           player.muted ? act('unmute', 'Unmute') : act('mute', 'Mute'), act('tell', 'Tell'),
         ]), 'row-actions'),
       ]));
@@ -902,7 +934,8 @@ function startPage(root) {
     $('add-map').replaceChildren(...page.maps.slice().sort((a, b) => titleOf(a).localeCompare(titleOf(b)))
       .map((map) => option(mapToken(map), `${titleOf(map)} (${map.kind === 'custom' ? 'custom' : map.name})`)));
     $('add-gametype').replaceChildren(
-      h('optgroup', { attrs: { label: 'Built-in' } }, builtin.map((name) => option(name, name))),
+      // Co-op is a rotation mode, not a base for multiplayer gametype files.
+      h('optgroup', { attrs: { label: 'Built-in' } }, [...new Set([...builtin, 'coop'])].map((name) => option(name, name))),
       h('optgroup', { attrs: { label: 'Files' } }, (gametypes.files || []).map((file) => option(file.name, `${file.name} (${file.base})`))));
     $('new-base').replaceChildren(...builtin.map((name) => option(name, name)));
   }
@@ -1286,7 +1319,7 @@ function startPage(root) {
       if (event.event === 'score' && Array.isArray(event.players)) {
         page.players = event.players;
         renderPlayers();
-      } else if (/^(player_.*|kick|ban|mute|unmute|game_started)$/.test(event.event)) {
+      } else if (/^(player_.*|kick|ban|mute|unmute|op|deop|game_started)$/.test(event.event)) {
         clearTimeout(page.playersTimer);
         page.playersTimer = setTimeout(loadPlayers, 400);
       }

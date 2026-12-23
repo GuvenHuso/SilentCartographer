@@ -12,13 +12,21 @@ typedef unsigned long long GLuint64;
 typedef intptr_t GLintptr;
 typedef unsigned long long ULONGLONG;
 typedef int BOOL;
+typedef unsigned long DWORD;
+typedef unsigned int UINT;
+typedef long HRESULT;
 typedef struct fence *GLsync;
+#define WINAPI
+#define S_OK 0
+#define GL_SAMPLES_PASSED 0x8914
+#define VISIBILITY_QUERY GL_SAMPLES_PASSED
 #define GL_NO_ERROR 0
 #define GL_INVALID_OPERATION 0x0502
 #define GL_QUERY_RESULT 0x8866
 #define GL_QUERY_RESULT_AVAILABLE 0x8867
 #define GL_QUERY_BUFFER 0x9192
 #define GL_QUERY_BUFFER_BINDING 0x9193
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
 #define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
 #define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
 #define GL_ALREADY_SIGNALED 0x911A
@@ -34,13 +42,24 @@ typedef struct fence *GLsync;
 static struct
 {
 	unsigned long frame;
+	BOOL gl_ready;
+	BOOL query_pending[VISIBILITY_TEST_SLOTS];
+	float query_area[VISIBILITY_TEST_SLOTS];
+	GLuint active_query;
+	BOOL visibility_test_active;
 	GLuint visibility_known[VISIBILITY_TEST_SLOTS];
+	ULONGLONG visibility_ended[VISIBILITY_TEST_SLOTS];
+	ULONGLONG visibility_counted[VISIBILITY_TEST_SLOTS];
 	struct visibility_batch visibility_batches[VISIBILITY_BATCH_COUNT];
 	unsigned long visibility_batch;
 	ULONGLONG visibility_serial;
 	BOOL visibility_unavailable;
 	BOOL visibility_logging;
-	GLuint visibility_buffer;
+	BOOL visibility_cpu_queries;
+	BOOL flare_shader_failed, preparing_flare_draw, use_flare_batch;
+	unsigned long flare_draw_count;
+	float flare_vertices[VISIBILITY_TEST_SLOTS][4][4];
+	GLuint visibility_buffer, flare_counter_buffer;
 	volatile GLuint *visibility_mapped;
 	struct
 	{
@@ -130,6 +149,29 @@ static void glGetQueryObjectuiv(GLuint query, GLenum name, GLuint *value)
 	answered();
 	*value = name == GL_QUERY_RESULT_AVAILABLE ? 1 : query_samples[query];
 }
+static void glBeginQuery(GLenum target, GLuint query) { }
+static void glEndQuery(GLenum target) { }
+/* (the screen's pixels: a sample a game pixel) */
+static float target_scale[2] = { 1.0f, 1.0f };
+static int target_samples = 1;
+static struct program_entry { int unused; } flare_program;
+static BOOL shader_unavailable;
+static unsigned long flare_buffer_binds;
+
+static struct program_entry *prepare_draw(BOOL immediate)
+{
+	CHECK(immediate && device.preparing_flare_draw, "wrong program requested for flare visibility");
+	return shader_unavailable ? NULL : &flare_program;
+}
+
+static void glBindBufferBase(GLenum target, GLuint binding, GLuint buffer)
+{
+	CHECK(target == GL_SHADER_STORAGE_BUFFER && !binding && buffer == device.flare_counter_buffer,
+		"flare counts sent to another buffer");
+	flare_buffer_binds++;
+}
+
+static void xgpu_draw_flare_visibility(void) { device.flare_draw_count = 0; }
 
 static void platform_log(const char *format, ...)
 {
@@ -188,6 +230,8 @@ static struct visibility_batch *frame(unsigned long index)
 	query_samples[batch->queries[1]] = (GLuint)(200 + index);
 	batch->slots[0] = 10;
 	batch->slots[1] = 11;
+	/* (each slot's index + 1th test) */
+	batch->tests[0] = batch->tests[1] = index + 1;
 	batch->areas[0] = batch->areas[1] = 1.0f;
 	batch->count = 2;
 	present(index);
@@ -197,17 +241,42 @@ static struct visibility_batch *frame(unsigned long index)
 static void start(BOOL logging)
 {
 	device.visibility_buffer = 7;
+	device.flare_counter_buffer = 8;
 	device.visibility_mapped = results;
 	device.visibility_logging = logging;
 	device.visibility_known[10] = 77;
 	device.visibility_known[11] = 88;
 }
 
+/* the slots' counts, each given as its test's (frame's): start's of none */
 static void known(GLuint first, GLuint second, const char *what)
 {
+	ULONGLONG first_test = first == 77 ? 0 : first - 99, second_test = second == 88 ? 0 : second - 199;
+
 	CHECK(device.visibility_known[10] == first && device.visibility_known[11] == second,
 		"%s: the slots hold %u and %u, not %u and %u", what, device.visibility_known[10], device.visibility_known[11],
 		first, second);
+	CHECK(device.visibility_counted[10] == first_test && device.visibility_counted[11] == second_test,
+		"%s: the slots' counts are given as their tests %llu and %llu, not %llu and %llu", what,
+		device.visibility_counted[10], device.visibility_counted[11], first_test, second_test);
+}
+
+/* a test the game makes at a slot (rasterizer_widget_submit_occlusion_test),
+samples of it shown, and the slot's result */
+static void tested(DWORD slot, GLuint samples)
+{
+	D3DDevice_BeginVisibilityTest();
+	if (device.active_query)
+		query_samples[device.active_query] = samples;
+	D3DDevice_EndVisibilityTest(slot);
+}
+
+static UINT result(DWORD slot)
+{
+	UINT count = 0;
+
+	D3DDevice_GetVisibilityTestResult(slot, &count, NULL);
+	return count;
 }
 
 /* frames whose commands the GPU carries out before the next present, which
@@ -231,6 +300,56 @@ int main(int argc, char **argv)
 {
 	const char *case_name = argv[1];
 
+	if (!strcmp(case_name, "flare_counts") || !strcmp(case_name, "flare_counts_cpu_queries"))
+	{
+		struct visibility_batch *batch = &device.visibility_batches[0];
+
+		start(FALSE);
+		device.gl_ready = TRUE;
+		device.visibility_cpu_queries = !strcmp(case_name, "flare_counts_cpu_queries");
+		batch->queries[0] = 1;
+		tested(12, 21);
+		target_samples = 4;
+		xgpu_begin_flare_visibility(7);
+		CHECK(xgpu_submit_flare_visibility(1, 3, 11, 7, 0.5f, 10) &&
+			xgpu_submit_flare_visibility(2, 4, 12, 8, 0.25f, 11) &&
+			xgpu_submit_flare_visibility(1, 3, 11, 7, 0.75f, 10), "flare query unexpectedly required");
+		CHECK(flare_buffer_binds == 1 && device.flare_draw_count == 3 && batch->count == 4,
+			"three rectangles did not follow the individual query");
+		CHECK(device.flare_vertices[1][2][0] == 12 && device.flare_vertices[1][2][1] == 8 &&
+			device.flare_vertices[1][2][2] == 0.25f, "the second rectangle lost its corner or depth");
+		results[1] = 36;
+		results[2] = 0;
+		results[3] = 18;
+		xgpu_draw_flare_visibility();
+		present(0);
+		present(1);
+		CHECK(result(10) == 77 && result(11) == 88, "counts published before their fence");
+		gpu_run(ULONG_MAX);
+		present(2);
+		CHECK(result(12) == 21 && result(11) == 0 && result(10) == 5,
+			"individual or per-flare counts overwritten or incorrectly scaled");
+		CHECK(xgpu_visibility_test_counted(10) == 2 && xgpu_visibility_test_counted(11) == 1,
+			"two tests of one slot lost their submission order");
+	}
+	CASE("flare_fallback")
+	{
+		start(FALSE);
+		xgpu_begin_flare_visibility(7);
+		xgpu_begin_flare_visibility(6);
+		CHECK(!xgpu_submit_flare_visibility(0, 0, 1, 1, 0, 10) &&
+			!device.visibility_batches[0].count && !device.visibility_ended[10],
+			"a small pass consumed a batch slot");
+		xgpu_begin_flare_visibility(7);
+		device.visibility_batches[0].count = VISIBILITY_TEST_SLOTS;
+		CHECK(!xgpu_submit_flare_visibility(0, 0, 1, 1, 0, 10), "full result buffer accepted a flare");
+		device.visibility_batches[0].count = 0;
+		shader_unavailable = TRUE;
+		CHECK(!xgpu_submit_flare_visibility(0, 0, 1, 1, 0, 10) && device.flare_shader_failed,
+			"a missing shader did not request individual queries");
+		CHECK(!device.visibility_batches[0].count && !device.visibility_ended[10],
+			"a failed submission consumed a counter or a slot number");
+	}
 	CASE("quiet")
 	{
 		/* without debug.gl_debug, nothing before the swap asks the driver
@@ -327,6 +446,59 @@ int main(int argc, char **argv)
 		frame(7);
 		present(8);
 		known(107, 207, "a batch after the failed copies");
+	}
+	CASE("numbered")
+	{
+		/* the game's tests are numbered at their slot as they end, dropped
+		ones too, and a count is given as its own test's once it is read:
+		until then the slot's earlier count stands, as an earlier test's
+		(xgpu_visibility_test_counted; a lens flare's slot is read only once
+		a count of the flare's own tests has come, rasterizer_lights.c) */
+		unsigned long batch, query;
+
+		start(FALSE);
+		device.gl_ready = TRUE;
+		for (batch = 0; batch < VISIBILITY_BATCH_COUNT; batch++)
+			for (query = 0; query < 8; query++)
+				device.visibility_batches[batch].queries[query] = (GLuint)(1 + batch * 8 + query);
+		/* three frames' tests, the GPU carrying out none, then a fourth
+		frame's, dropped with every batch waiting to be read */
+		tested(10, 5);
+		present(0);
+		tested(10, 6);
+		present(1);
+		tested(10, 7);
+		present(2);
+		tested(10, 8);
+		CHECK(device.visibility_stats.dropped == 1, "the fourth frame's test not dropped");
+		present(3);
+		CHECK(xgpu_visibility_tests_ended(10) == 4, "%llu tests ended at the slot, not 4",
+			xgpu_visibility_tests_ended(10));
+		CHECK(result(10) == 77 && xgpu_visibility_test_counted(10) == 0,
+			"with no count read, the slot gives %u of test %llu, not its earlier 77 of none", result(10),
+			xgpu_visibility_test_counted(10));
+		/* the GPU catches up: the three counts are read, the third the slot's */
+		gpu_run(ULONG_MAX);
+		present(4);
+		CHECK(result(10) == 7 && xgpu_visibility_test_counted(10) == 3,
+			"the slot gives %u of test %llu, not the third test's 7", result(10), xgpu_visibility_test_counted(10));
+		/* the fifth test (the fourth's count never comes), until and once its
+		count is read */
+		tested(10, 9);
+		present(5);
+		CHECK(result(10) == 7 && xgpu_visibility_test_counted(10) == 3,
+			"before the fifth test's count was read, the slot gives %u of test %llu, not the third's 7", result(10),
+			xgpu_visibility_test_counted(10));
+		gpu_run(ULONG_MAX);
+		present(6);
+		CHECK(result(10) == 9 && xgpu_visibility_test_counted(10) == 5,
+			"the slot gives %u of test %llu, not the fifth test's 9", result(10), xgpu_visibility_test_counted(10));
+		/* with no queries to be had, a test is given all its pixels at once */
+		device.visibility_unavailable = TRUE;
+		tested(12, 0);
+		CHECK(result(12) == VISIBILITY_ALL_SAMPLES && xgpu_visibility_test_counted(12) == 1,
+			"with no queries, the slot gives %u of test %llu, not all of test 1", result(12),
+			xgpu_visibility_test_counted(12));
 	}
 	return 0;
 }

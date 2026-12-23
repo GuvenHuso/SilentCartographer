@@ -126,12 +126,7 @@ symbols in this file:
 #include "sound/sound_manager.h"
 #include "units/units.h"
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
-#include "shaders/shader_definitions.h" /* port: (the shield's flare on the arms) */
-#include "shaders/shaders.h"
-/* port: port/linux/game/shield_color.c */
-real_rgb_color const *shield_color_colors(long unit_index, real_rgb_color const *colors);
-/* port: port/linux/game/overshield_effect.c */
-real const *overshield_effect_values(long unit_index, real const *values, boolean arms);
+#include "viewmodel_shield.h" /* port: port/linux/game/viewmodel_shield.c */
 
 /* ---------- constants */
 
@@ -562,31 +557,9 @@ void first_person_weapon_draw(
 							&model_effect,
 							first_person_weapon->weapon_index,
 							0,
-							FLAG(_render_model_first_person_bit));
-					}
-
-					/* port: the shield's flare on the arms as on the body, the
-					unit's own modifier shader (display.viewmodel_shield,
-					view_fov.c), in the color chosen for it as on the body
-					(display.shield_color, shield_color.c); the weapon above is
-					drawn without it */
-					if (viewmodel_shield_is_visible())
-					{
-						struct object_definition *unit_definition= object_definition_get(object_get(unit_index)->definition_index);
-
-						if (unit_definition->object.modifier_shader.index!=NONE)
-						{
-							struct shader *modifier_shader= shader_definition_get(unit_definition->object.modifier_shader.index);
-
-							if (shader_type_is_valid_for_modifier(modifier_shader->base.type))
-							{
-								model_effect.modifier_shader= modifier_shader;
-								model_effect.modifier_animation.colors= shield_color_colors(unit_index,
-									unit->object.outgoing_change_colors);
-								model_effect.modifier_animation.values= overshield_effect_values(unit_index,
-									unit_functions, TRUE);
-							}
-						}
+							FLAG(_render_model_first_person_bit) |
+							/* port: only the held flag, never the hands */
+							model_flag_team_flags(weapon->definition_index, &weapon->object));
 					}
 
 					if (first_person_weapon->hands_node_remapping_table_valid &&
@@ -598,6 +571,9 @@ void first_person_weapon_draw(
 							weapon_definition->weapon.interface_definition.first_person_animations.index,
 							first_person_weapon->node_matrices,
 							first_person_weapon->hands_node_remapping_table);
+						/* port: only the posed hands receive the shield modifier (viewmodel_shield.c). */
+						viewmodel_shield_apply(render.local_player_index, unit_index,
+							first_person_interface->hands.index, model_node_matrices, unit_functions, &model_effect);
 						render_model(
 							first_person_interface->hands.index,
 							0.0f,
@@ -918,6 +894,9 @@ static void first_person_weapon_forget_weapon(
 	return;
 }
 
+/* port: MCC equipment replacement invalidates the cached weapon before deletion. */
+#include "mcc_first_person.inl" /* port: port/linux/game/mcc_first_person.inl */
+
 static void first_person_weapon_predict(
 	short local_player_index)
 {
@@ -1104,6 +1083,12 @@ static void first_person_weapon_set_state(
 							first_person_weapon_start_interpolation(
 								local_player_index,
 								interpolation_frame_count);
+						}
+						else
+						{
+							/* port: not blended into, the pose cuts: so is it drawn
+							between ticks (render_interpolation.c) */
+							render_interpolation_first_person_cut(local_player_index);
 						}
 						first_person_weapon->state= new_state;
 						first_person_weapon->state_animation.index= animation_index;
@@ -1480,9 +1465,12 @@ static void first_person_weapon_build_node_matrices(
 			&render.camera.forward,
 			&render.camera.up);
 		/* the pose between the last two ticks (render_interpolation.c) */
-		/* port: no more nodes than the weapon's matrices hold (a map's count) */
+		/* port: no more nodes than the weapon's matrices hold (a map's count);
+		the weapon and its graph tell its poses from another weapon's */
 		render_interpolation_first_person(
 			local_player_index,
+			first_person_weapon->weapon_index,
+			weapon_definition->weapon.interface_definition.first_person_animations.index,
 			first_person_weapon->node_matrices,
 			(short)MIN(animation_graph->nodes.count, MAXIMUM_NODES_PER_ANIMATION),
 			&render.camera);
@@ -2437,3 +2425,6 @@ static short first_person_weapon_index_from_unit_index(
 
 	return NONE;
 }
+
+/* port: read-only access to private poses for optional shadow casting. */
+#include "modern_shadows_first_person.inl"

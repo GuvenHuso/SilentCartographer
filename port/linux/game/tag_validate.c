@@ -44,10 +44,14 @@ data and which the game takes as models (tag_schema_custom_edition_groups).
 #include "cseries.h"
 #include "cache/physical_memory_map.h"
 #include "tag_schema.h"
+#include "mcc_tag_validate.h" /* MCC callbacks have an independent context. */
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+/* NULL for Xbox/Custom Edition and in the asset-free standalone validator. */
+struct mcc_validation_dispatch const *mcc_validation_callbacks;
 
 /* ---------- constants */
 
@@ -208,8 +212,10 @@ static struct
 	struct tag_validate_file_range file_ranges[MAXIMUM_TAG_VALIDATE_FILE_RANGES];
 	short file_range_count;
 	boolean custom_edition;
+	boolean local_placements;
 	char map_name[64];
 	long corrections;
+	long refused_group;
 } tag_validate_globals;
 
 /* a bit for each byte of the tag cache that a tag's root, block or data
@@ -595,7 +601,9 @@ static void validate_block_extent(
 		return;
 	}
 	if (field->maximum > 0 && block->count > field->maximum &&
-		!(tag_validate_globals.custom_edition && TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)))
+		!(tag_validate_globals.custom_edition && TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)) &&
+		!(tag_validate_globals.local_placements && TEST_FLAG(field->flags, _tag_schema_local_placement_bit) &&
+			block->count <= SHORT_MAX))
 	{
 		tag_validate_correct(validation, "has %ld elements, more than the game's %ld: cut to %ld",
 			block->count, field->maximum, field->maximum);
@@ -863,8 +871,11 @@ static void validate_fields(
 					validate_data_extent(validation, (struct tag_data *)address, field);
 				break;
 
+			case _tag_schema_custom_edition_prepare:
 			case _tag_schema_check:
-				if (validation->pass == _pass_checks && !field->check(validation, base))
+				if ((field->type == _tag_schema_check ? validation->pass == _pass_checks :
+					tag_validate_globals.custom_edition && validation->pass == _pass_values) &&
+					!field->check(validation, base))
 				{
 					if (!validation->refused)
 						tag_validate_refuse(validation, "failed its check");
@@ -1158,12 +1169,6 @@ static struct
 {
 	long budget;
 	long regrouped;
-	long references;
-	long candidates;
-	long mismatched;
-	long unresolved;
-	unsigned long example_reference_group;
-	unsigned long example_instance_group;
 } tag_validate_inference;
 enum
 {
@@ -1302,29 +1307,26 @@ long tag_validate_custom_edition_infer_groups(
 	struct tag_validate_custom_edition_header *header = tag_header;
 	struct tag_validation validation;
 	struct inference_context context;
+	long pending_index;
 	long absolute_index;
 	boolean walked_any;
-	char message[MAXIMUM_MESSAGE_LENGTH];
-	char reference_text[5];
-	char instance_text[5];
 
 	validation_begin(&validation, tag_header, loaded_size, tag_cache_size, TRUE, map_name);
-	tag_validate_report(message);
 	if (!schemas_fit() || tag_cache_size > TAG_VALIDATE_MAXIMUM_TAG_CACHE_SIZE ||
 		loaded_size < (long)sizeof(*header) || (unsigned long)loaded_size > tag_cache_size ||
 		header->signature != TAG_HEADER_SIGNATURE ||
 		header->tag_count <= 0 || header->tag_count > UNSIGNED_SHORT_MAX ||
 		!region_contains(&validation, header->instances, header->tag_count * sizeof(struct tag_validate_instance)))
 	{
+		tag_validate_pending_groups.count = 0;
 		return 0;
 	}
 	context.buffer = tag_header;
 	context.address = (unsigned long)tag_header;
 	context.size = (unsigned long)loaded_size;
 	memset(tag_validate_walked, 0, sizeof(tag_validate_walked));
+	memset(&tag_validate_inference, 0, sizeof(tag_validate_inference));
 	tag_validate_inference.budget = MAXIMUM_INFERENCE_ELEMENTS;
-	long pending_index;
-	long pending_applied = 0;
 
 	for (pending_index = 0; pending_index < tag_validate_pending_groups.count; pending_index++)
 	{
@@ -1342,12 +1344,9 @@ long tag_validate_custom_edition_infer_groups(
 		pending_instance->group_tag = tag_validate_pending_groups.group_tag[pending_index];
 		pending_instance->parent_group_tags[0] = pending_group->parent_group_tags[0];
 		pending_instance->parent_group_tags[1] = pending_group->parent_group_tags[1];
-		pending_applied++;
+		tag_validate_inference.regrouped++;
 	}
 	tag_validate_pending_groups.count = 0;
-	tag_validate_inference.regrouped += pending_applied;
-	tag_validate_report(message);
-	tag_validate_inference.regrouped = 0;
 	do
 	{
 		walked_any = FALSE;
@@ -1368,15 +1367,6 @@ long tag_validate_custom_edition_infer_groups(
 		}
 	}
 	while (walked_any && tag_validate_inference.budget > 0);
-	snprintf(message, sizeof(message),
-	"group inference: %ld references to tags, %ld to tags of no known group, %ld given a group, "
-	"%ld unresolved (reference group '%s', instance group '%s' in the first), %ld with a different handle",
-	tag_validate_inference.references, tag_validate_inference.candidates, tag_validate_inference.regrouped,
-	tag_validate_inference.unresolved,
-	tag_to_text(tag_validate_inference.example_reference_group, reference_text),
-	tag_to_text(tag_validate_inference.example_instance_group, instance_text),
-	tag_validate_inference.mismatched);
-	tag_validate_report(message);
 	return tag_validate_inference.regrouped;
 }
 
@@ -1400,7 +1390,6 @@ void tag_validate_custom_edition_note_structure_bsp(
 	struct tag_schema_group const *group;
 	unsigned long root_address;
 	byte *root;
-	char message[MAXIMUM_MESSAGE_LENGTH];
 
 	if (bsp_index == 0)
 		tag_validate_pending_groups.count = 0;
@@ -1432,7 +1421,6 @@ void tag_validate_custom_edition_note_structure_bsp(
 	tag_validate_inference_defer = TRUE;
 	infer_walk(&context, root, group->definition, 0);
 	tag_validate_inference_defer = FALSE;
-	tag_validate_report(message);
 
 	return;
 }
@@ -1499,6 +1487,8 @@ static boolean validate_tag_table(
 			(!region_contains(validation, instance->base_address, group->definition->size) ||
 				!claim(instance->base_address, group->definition->size)))
 		{
+			if (tag_validate_globals.custom_edition)
+				tag_validate_globals.refused_group = instance->group_tag;
 			tag_validate_refuse(validation, "has its data at %08lx, outside the tags or overlapping another's",
 				(unsigned long)instance->base_address);
 			break;
@@ -1605,6 +1595,7 @@ boolean tag_validate_custom_edition_tags(
 	unsigned long tag_cache_size,
 	struct tag_validate_file_range const *file_ranges,
 	short file_range_count,
+	boolean local,
 	char const *map_name)
 {
 	struct tag_validate_custom_edition_header *header = tag_header;
@@ -1612,6 +1603,7 @@ boolean tag_validate_custom_edition_tags(
 	short range_index;
 
 	validation_begin(&validation, tag_header, loaded_size, tag_cache_size, TRUE, map_name);
+	tag_validate_globals.local_placements = local;
 	for (range_index = 0; range_index < file_range_count && range_index < MAXIMUM_TAG_VALIDATE_FILE_RANGES; range_index++)
 		tag_validate_globals.file_ranges[range_index] = file_ranges[range_index];
 	tag_validate_globals.file_range_count = range_index;
@@ -1692,6 +1684,12 @@ boolean tag_validate_structure_bsp(
 	return !validation.refused;
 }
 
+long tag_validate_refused_group(
+	void)
+{
+	return tag_validate_globals.refused_group;
+}
+
 long tag_validate_corrections(
 	void)
 {
@@ -1721,8 +1719,12 @@ boolean tag_validate_any_claimed(
 	void const *address,
 	unsigned long size)
 {
-	unsigned long offset = (unsigned long)address - (unsigned long)tag_validate_globals.header;
+	unsigned long offset;
 	unsigned long bit;
+
+	if (mcc_validation_callbacks)
+		return mcc_validation_callbacks->any_claimed(address, size);
+	offset = (unsigned long)address - (unsigned long)tag_validate_globals.header;
 
 	if (!tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
 		offset > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - offset)
@@ -1757,6 +1759,21 @@ void tag_validate_refuse(
 {
 	va_list arguments;
 
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+	{
+		va_start(arguments, format);
+		mcc_validation_callbacks->message(validation, TRUE, format, arguments);
+		va_end(arguments);
+		return;
+	}
+
+	if (!validation->refused && tag_validate_globals.custom_edition && validation->depth)
+	{
+		struct tag_validate_instance *instance = instance_get(validation->tag_index);
+
+		if (instance)
+			tag_validate_globals.refused_group = instance->group_tag;
+	}
 	validation->refused = TRUE;
 	va_start(arguments, format);
 	validation_message(validation, "cannot be played", format, arguments);
@@ -1786,6 +1803,14 @@ void tag_validate_correct(
 {
 	va_list arguments;
 
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+	{
+		va_start(arguments, format);
+		mcc_validation_callbacks->message(validation, FALSE, format, arguments);
+		va_end(arguments);
+		return;
+	}
+
 	validation->corrections++;
 	if (validation->corrections <= MAXIMUM_LOGGED_CORRECTIONS)
 	{
@@ -1812,6 +1837,10 @@ boolean tag_validate_file_contains(
 {
 	short range_index;
 
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return mcc_validation_callbacks->file_contains(validation, offset, size);
+
+
 	(void)validation;
 	if (offset < 0 || size < 0)
 		return FALSE;
@@ -1832,12 +1861,16 @@ boolean tag_validate_file_contains(
 void *tag_validate_root(
 	struct tag_validation *validation)
 {
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return mcc_validation_callbacks->root(validation);
 	return validation->depth > 0 ? validation->frames[0].base : NULL;
 }
 
 boolean tag_validate_custom_edition(
 	struct tag_validation *validation)
 {
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return FALSE;
 	(void)validation;
 
 	return tag_validate_globals.custom_edition;
@@ -1848,6 +1881,8 @@ boolean tag_validate_contains(
 	void const *address,
 	unsigned long size)
 {
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return mcc_validation_callbacks->contains(validation, address, size);
 	return region_contains(validation, address, size);
 }
 
@@ -1856,8 +1891,12 @@ void *tag_validate_tag_get(
 	long tag_index,
 	unsigned long group_tag)
 {
-	struct tag_validate_instance *instance = instance_get(tag_index);
+	struct tag_validate_instance *instance;
 	unsigned long groups[2];
+
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return mcc_validation_callbacks->tag_get(validation, tag_index, group_tag);
+	instance = instance_get(tag_index);
 
 	(void)validation;
 	groups[0] = group_tag;
@@ -1888,6 +1927,8 @@ void *tag_validate_vertex_buffer_data(
 	struct tag_validation *validation,
 	void const *buffer)
 {
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return mcc_validation_callbacks->buffer_data(validation, buffer, FALSE);
 	return buffer_data(validation->vertex_buffers, validation->vertex_buffer_count, buffer);
 }
 
@@ -1895,5 +1936,7 @@ void *tag_validate_index_buffer_data(
 	struct tag_validation *validation,
 	void const *buffer)
 {
+	if (mcc_validation_callbacks && mcc_validation_callbacks->owns(validation))
+		return mcc_validation_callbacks->buffer_data(validation, buffer, TRUE);
 	return buffer_data(validation->index_buffers, validation->index_buffer_count, buffer);
 }
