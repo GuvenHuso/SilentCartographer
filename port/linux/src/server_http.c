@@ -29,6 +29,8 @@ rate limited, and its password guesses locked out.
 #include "server_log.h"
 #include "server_master.h"
 #include "server_netlist.h"
+#include "server_rotation.h"
+#include "../game/mcc_server.h"
 #include "server_toml.h"
 
 #include <SDL3/SDL.h>
@@ -1905,6 +1907,30 @@ static int body_string(const char *body, int length, const char *key, char *valu
 	return found;
 }
 
+/* POST /api/rotation/play's sv_map line, from its map (a map's name, or a
+rotation entry's whole text, map:gametype+rule=value, as the page sends an
+entry with rules: up to a rotation entry's length) and its gametype; NULL,
+else why it cannot be played */
+static const char *rotation_play_line(const char *body, int length, char *line, int size)
+{
+	char map[SERVER_ENTRY_TEXT_SIZE], gametype[64] = "";
+	int mcc;
+
+	if (!body_string(body, length, "map", map, sizeof(map)) || !map[0] || strchr(map, '"'))
+		return "map is needed: a map or a rotation entry, 255 characters at most, with no spaces";
+	body_string(body, length, "gametype", gametype, sizeof(gametype));
+	if (strchr(gametype, ' ') || strchr(gametype, '"'))
+		return "a gametype holds no space";
+	/* MCC owns its path validation and quoting; legacy request rules stay intact. */
+	mcc = mcc_server_play_line(map, gametype, line, size);
+	if (mcc)
+		return mcc > 0 ? NULL : "invalid MCC map or rotation entry";
+	if (strchr(map, ' '))
+		return "map is needed: a map or a rotation entry, 255 characters at most, with no spaces";
+	snprintf(line, (size_t)size, "sv_map %s %s", map, gametype);
+	return NULL;
+}
+
 static void serve_asset(struct connection *connection)
 {
 	const char *path = connection->request.path;
@@ -2162,6 +2188,9 @@ static int route_role(const char *method, const char *path)
 
 	if (!strcmp(path, "/api/stop"))
 		return _server_role_owner;
+	/* (a player's: making one an OP is the admin's) */
+	if (!strncmp(path, "/api/players/", 13) && (strstr(path + 13, "/op") || strstr(path + 13, "/deop")))
+		return _server_role_admin;
 	if (!strncmp(path, "/api/players/", 13) || !strcmp(path, "/api/say") || !strcmp(path, "/api/rotation/next") ||
 		!strcmp(path, "/api/rotation/play") || !strcmp(path, "/api/vpn/check"))
 	{
@@ -2344,7 +2373,7 @@ void server_http_capabilities(struct server_json *json, const char *key)
 		address, a drain and stop, addresses in the events, the server's
 		identity in the status; the VPN policy's /api/vpn and join_refused,
 		and verified Discord accounts in the players and the bans) */
-		"owner_web", "ban_address", "stop", "event_addresses", "identity", "vpn", "link" };
+		"owner_web", "ban_address", "stop", "event_addresses", "identity", "vpn", "link", "ops" };
 	int index;
 
 	server_json_array_begin(json, key);
@@ -3301,7 +3330,8 @@ static void ticket_api(struct server_ticket *ticket)
 			ticket_error(ticket, 404, "not_found", "nothing is there");
 		}
 		else if (snprintf(action, sizeof(action), "%s", after + 1), strcmp(action, "kick") && strcmp(action, "ban") &&
-			strcmp(action, "mute") && strcmp(action, "unmute") && strcmp(action, "tell"))
+			strcmp(action, "mute") && strcmp(action, "unmute") && strcmp(action, "tell") && strcmp(action, "op") &&
+			strcmp(action, "deop"))
 		{
 			ticket_error(ticket, 404, "not_found", "nothing is there");
 		}
@@ -3475,23 +3505,13 @@ static void ticket_api(struct server_ticket *ticket)
 	}
 	else if (!strcmp(path, "/api/rotation/play") && !strcmp(method, "POST"))
 	{
-		char map[128], gametype[64] = "", line[SERVER_COMMAND_LINE_SIZE];
+		char line[SERVER_COMMAND_LINE_SIZE];
+		const char *refused = rotation_play_line(body, length, line, sizeof(line));
 
-		if (!body_string(body, length, "map", map, sizeof(map)) || !map[0] || strchr(map, ' ') || strchr(map, '"'))
-		{
-			ticket_error(ticket, 400, "schema", "map is needed (no spaces)");
-		}
+		if (refused)
+			ticket_error(ticket, 400, "schema", refused);
 		else
-		{
-			body_string(body, length, "gametype", gametype, sizeof(gametype));
-			if (strchr(gametype, ' ') || strchr(gametype, '"'))
-				ticket_error(ticket, 400, "schema", "a gametype holds no space");
-			else
-			{
-				snprintf(line, sizeof(line), "sv_map %s %s", map, gametype);
-				ticket_command(ticket, line);
-			}
-		}
+			ticket_command(ticket, line);
 	}
 	else if (!strcmp(path, "/api/maps") && !strcmp(method, "GET"))
 	{

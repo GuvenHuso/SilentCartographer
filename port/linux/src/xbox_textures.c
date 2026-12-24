@@ -7,6 +7,8 @@ An Xbox texture is a Direct3D header - Common, Data (physical address),
 Lock, Format and Size - over texels in guest memory. Power-of-two textures
 are swizzled (Morton order, one level after another); textures with a Size
 field are linear, with a pitch, and are addressed with texel coordinates.
+The port also uses Size for bounded CE non-power-of-two DXT textures;
+these retain normalized coordinates and tightly packed compressed blocks.
 DXT textures are stored as plain 4x4 blocks. Everything except DXT is
 converted to 32-bit BGRA on upload.
 
@@ -19,6 +21,7 @@ memory_watch.c detects that by write-protecting the pages.
 #include "menu_files.h"
 #include "text_hires.h"
 #include "port_config.h"
+#include "modern_shadows.h"
 #include "../game/cache_file_formats.h"
 
 #include <SDL3/SDL.h>
@@ -166,7 +169,13 @@ void xgpu_texture_describe(DWORD format_word, DWORD size_word, struct xgpu_textu
 		description->depth = 1;
 		description->levels = 1;
 		description->pitch = (((size_word & D3DSIZE_PITCH_MASK) >> D3DSIZE_PITCH_SHIFT) + 1) * D3DTEXTURE_PITCH_ALIGNMENT;
-		description->linear = TRUE;
+		/* port: a compressed texture is never linear on an Xbox (it has no
+		linear DXT formats), so a Size word on one only gives the true sides
+		of a Custom Edition bitmap that is not a power of two; it is addressed
+		with normalized coordinates like any compressed texture */
+		description->linear = !description->compressed;
+		if (description->compressed)
+			description->levels = (format_word & D3DFORMAT_MIPMAP_MASK) >> D3DFORMAT_MIPMAP_SHIFT;
 	}
 	else
 	{
@@ -407,6 +416,48 @@ static BOOL decode_level(const struct xgpu_texture_description *description, uns
 			return FALSE;
 		for (x = 0; x < width; x++)
 			x_offsets[x] = spread(masks.x, x);
+		/* The low four address bits describe a 4 by 4 tile of a 2D texture. Read all
+		   four rows together while its sixteen texels are in cache. */
+		if (depth == 1 && !(width & 3) && !(height & 3) &&
+			(information.kind == _texel_a8r8g8b8 || information.kind == _texel_x8r8g8b8 ||
+			 information.kind == _texel_a8l8))
+		{
+			for (y = 0; y < height; y += 4)
+			{
+				unsigned long y_offset = spread(masks.y, y);
+				for (x = 0; x < width; x += 4)
+				{
+					const unsigned char *tile = source + (x_offsets[x] | y_offset) * information.bytes;
+					unsigned long *top = destination + y * width + x;
+					unsigned long i;
+
+					for (i = 0; i < 4; i++)
+					{
+						const unsigned char *pair = tile + ((i & 1) * 2 + (i >> 1) * 8) * information.bytes;
+						unsigned long *row = top + i * width;
+						if (information.kind == _texel_a8l8)
+						{
+							unsigned long j;
+							for (j = 0; j < 4; j++)
+							{
+								const unsigned char *texel = pair + (j & 1) * 2 + (j >> 1) * 8;
+								row[j] = argb(texel[1], texel[0], texel[0], texel[0]);
+							}
+						}
+						else
+						{
+							unsigned long alpha = information.kind == _texel_x8r8g8b8 ? 0xff000000UL : 0;
+							row[0] = TEXEL32(pair) | alpha;
+							row[1] = TEXEL32(pair + 4) | alpha;
+							row[2] = TEXEL32(pair + 16) | alpha;
+							row[3] = TEXEL32(pair + 20) | alpha;
+						}
+					}
+				}
+			}
+			free(x_offsets);
+			return TRUE;
+		}
 		for (z = 0; z < depth; z++)
 		{
 			unsigned long z_offset = spread(masks.z, z);
@@ -414,12 +465,32 @@ static BOOL decode_level(const struct xgpu_texture_description *description, uns
 			for (y = 0; y < height; y++)
 			{
 				unsigned long y_offset = spread(masks.y, y) | z_offset;
+				unsigned long *row = destination + (z * height + y) * width;
 
-				for (x = 0; x < width; x++)
+				/* port: the commonest kinds a row at a time, without
+				convert_texel's switch for each texel (the same texels: a
+				level start's palettized and 32-bit textures were 3 ms
+				each to convert) */
+				if (information.kind == _texel_p8 && palette)
 				{
-					const unsigned char *texel = source + (x_offsets[x] | y_offset) * information.bytes;
+					for (x = 0; x < width; x++)
+						row[x] = palette[source[x_offsets[x] | y_offset]];
+				}
+				else if (information.kind == _texel_a8r8g8b8 || information.kind == _texel_x8r8g8b8)
+				{
+					unsigned long or_mask = information.kind == _texel_x8r8g8b8 ? 0xff000000UL : 0;
 
-					destination[(z * height + y) * width + x] = convert_texel(information.kind, texel, palette, x, texel);
+					for (x = 0; x < width; x++)
+						row[x] = TEXEL32(source + (x_offsets[x] | y_offset) * 4) | or_mask;
+				}
+				else
+				{
+					for (x = 0; x < width; x++)
+					{
+						const unsigned char *texel = source + (x_offsets[x] | y_offset) * information.bytes;
+
+						row[x] = convert_texel(information.kind, texel, palette, x, texel);
+					}
 				}
 			}
 		}
@@ -784,12 +855,13 @@ static GLenum compressed_format(unsigned char kind)
 /* ---------- upload */
 
 /* debug.texture_dump_directory writes level 0 of every upload as a TGA, read back from GL */
-static void texture_dump(GLenum target, const struct xgpu_texture_description *description)
+static void texture_dump(GLenum target, const struct xgpu_texture_description *description, GLenum format)
 {
 #ifdef HALO_GLES
 	/* ES cannot read textures back */
 	(void)target;
 	(void)description;
+	(void)format;
 }
 #else
 	static unsigned long dump_index = 0;
@@ -806,7 +878,7 @@ static void texture_dump(GLenum target, const struct xgpu_texture_description *d
 	pixels = malloc(width * height * 4);
 	if (!pixels)
 		return;
-	glGetTexImage(GL_TEXTURE_2D, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+	glGetTexImage(GL_TEXTURE_2D, 0, format, GL_UNSIGNED_BYTE, pixels);
 	snprintf(path, sizeof(path), "%s/tex%05lu_fmt%02x_%lux%lu.tga", directory, dump_index++,
 		(unsigned)description->format, width, height);
 	file = fopen(path, "wb");
@@ -854,6 +926,7 @@ struct custom_edition_texels
 {
 	unsigned long address;
 	unsigned char channel_order;
+	int normalized;
 };
 
 static struct custom_edition_texels *custom_edition_texels;
@@ -862,8 +935,28 @@ static unsigned long custom_edition_texel_capacity;
 
 static int custom_edition_hud_meter_active;
 
+/* changes whenever looking a texture header up again might give something
+other than it gave: a texture dropped, a frame begun, a replacement (high-res
+text, menu art, a HUD placeholder, an MCC texture, a render target) or a
+texel order registered, the meter's channels turned on or off. Until it
+does, and while no watched page is written, a lookup that gave the
+texture's own pixels (xgpu_texture_description.direct) gives them again. */
+static unsigned long texture_lookup_serial = 1;
+
+void xgpu_texture_lookups_changed(void)
+{
+	texture_lookup_serial++;
+}
+
+unsigned long xgpu_texture_lookup_serial(void)
+{
+	return texture_lookup_serial;
+}
+
 void halo_custom_edition_hud_meter(int active)
 {
+	if (custom_edition_hud_meter_active != active)
+		texture_lookup_serial++;
 	custom_edition_hud_meter_active = active;
 }
 
@@ -880,11 +973,12 @@ static unsigned char custom_edition_texels_order(unsigned long address)
 	return _custom_edition_channels_xbox;
 }
 
-void halo_custom_edition_texels_channels(const void *texels, unsigned char channel_order)
+void halo_custom_edition_texels_register(const void *texels, unsigned char channel_order, int normalized)
 {
 	unsigned long address = (unsigned long)texels;
 	unsigned long index;
 
+	texture_lookup_serial++;
 	if (channel_order >= NUMBER_OF_CUSTOM_EDITION_CHANNEL_ORDERS)
 		channel_order = _custom_edition_channels_xbox;
 	for (index = 0; index < custom_edition_texel_count && custom_edition_texels[index].address != address; index++)
@@ -892,12 +986,15 @@ void halo_custom_edition_texels_channels(const void *texels, unsigned char chann
 	}
 	if (index < custom_edition_texel_count)
 	{
-		if (channel_order == _custom_edition_channels_xbox)
+		if (channel_order == _custom_edition_channels_xbox && !normalized)
 			custom_edition_texels[index] = custom_edition_texels[--custom_edition_texel_count];
 		else
+		{
 			custom_edition_texels[index].channel_order = channel_order;
+			custom_edition_texels[index].normalized = normalized;
+		}
 	}
-	else if (channel_order != _custom_edition_channels_xbox)
+	else if (channel_order != _custom_edition_channels_xbox || normalized)
 	{
 		if (custom_edition_texel_count == custom_edition_texel_capacity)
 		{
@@ -915,12 +1012,33 @@ void halo_custom_edition_texels_channels(const void *texels, unsigned char chann
 		}
 		custom_edition_texels[custom_edition_texel_count].address = address;
 		custom_edition_texels[custom_edition_texel_count].channel_order = channel_order;
+		custom_edition_texels[custom_edition_texel_count].normalized = normalized;
 		custom_edition_texel_count++;
 	}
 }
 
+/* Existing callers register only channel order; replacing an address also
+clears the CE coordinate convention previously associated with its pixels. */
+void halo_custom_edition_texels_channels(const void *texels, unsigned char channel_order)
+{
+	halo_custom_edition_texels_register(texels, channel_order, FALSE);
+}
+
+static int custom_edition_texels_normalized(unsigned long address)
+{
+	unsigned long index;
+
+	for (index = 0; index < custom_edition_texel_count; index++)
+	{
+		if (custom_edition_texels[index].address == address)
+			return custom_edition_texels[index].normalized;
+	}
+	return FALSE;
+}
+
 void halo_custom_edition_texels_forget(void)
 {
+	texture_lookup_serial++;
 	custom_edition_hud_meter_active = 0;
 	free(custom_edition_texels);
 	custom_edition_texels = NULL;
@@ -929,7 +1047,107 @@ void halo_custom_edition_texels_forget(void)
 }
 
 
-static void upload(GLuint texture, GLenum target, const struct xgpu_texture_description *description,
+#ifndef HALO_GLES
+/* The shadow caster discards alpha <= 127/255. Linear filtering at level
+   zero cannot go below the smallest texel. Include the padding in partial
+   DXT blocks so that the test can only err on the side of sampling. */
+static BOOL base_level_opaque(unsigned char kind, const unsigned char *source,
+	const unsigned long *converted, unsigned long width, unsigned long height)
+{
+	unsigned long i, count;
+	if (converted)
+	{
+		count = width * height;
+		/* (all four alpha values pass exactly when they share the high bit) */
+		for (i = 0; i < (count & ~3UL); i += 4)
+			if (!(converted[i] & converted[i + 1] & converted[i + 2] & converted[i + 3] & 0x80000000UL))
+				return FALSE;
+		for (; i < count; i++)
+			if ((converted[i] >> 24) <= 127) return FALSE;
+		return count != 0;
+	}
+	count = ((width + 3) / 4) * ((height + 3) / 4);
+	for (i = 0; i < count; i++)
+	{
+		unsigned int j;
+		if (kind == _texel_dxt1)
+		{
+			unsigned int c0 = source[0] | (source[1] << 8);
+			unsigned int c1 = source[2] | (source[3] << 8);
+			if (c0 <= c1)
+				for (j = 4; j < 8; j++)
+					if (source[j] & (source[j] >> 1) & 0x55) return FALSE;
+			source += 8;
+		}
+		else if (kind == _texel_dxt3)
+		{
+			for (j = 0; j < 8; j++)
+				if ((source[j] & 0x88) != 0x88) return FALSE;
+			source += 16;
+		}
+		else if (kind == _texel_dxt5)
+		{
+			/* Both endpoints must pass to accept all interpolants. In
+			   six-alpha mode indices 6 and 7 are fixed at zero and one. */
+			unsigned int solid = (source[0] > 127) | ((source[1] > 127) << 1);
+			if (solid == 3) solid |= source[0] > source[1] ? 0xfc : 0x3c;
+			if (source[0] <= source[1]) solid |= 0x80;
+			for (j = 2; j < 8; j += 3)
+			{
+				unsigned int k, bits = source[j] | (source[j+1] << 8) | (source[j+2] << 16);
+				for (k = 0; k < 8; k++, bits >>= 3)
+					if (!(solid & (1u << (bits & 7)))) return FALSE;
+			}
+			source += 16;
+		}
+		else return FALSE;
+	}
+	return count != 0;
+}
+
+/* Preserve the source's eight alpha bits and the ordinary caster sampler.
+   Reuse the base level decoder, then pack alpha into its own buffer in place. */
+GLuint xgpu_upload_shadow_mask(struct xgpu_texture_description const *description,
+	void const *pixels, unsigned long bytes)
+{
+	unsigned long width = description->width, height = description->height;
+	unsigned long i, count = width * height;
+	unsigned long *converted;
+	unsigned char *alpha;
+	GLuint mask = 0;
+	if (!pixels || description->format != D3DFMT_A8R8G8B8 || description->linear ||
+		description->depth != 1 || description->cube_map || !width || !height ||
+		width > 8192 || height > 8192 || (width & (width - 1)) || (height & (height - 1)) ||
+		count > 4 * 1024 * 1024 || count > bytes / 4) return 0;
+	converted = malloc(count * sizeof(*converted));
+	if (!converted) return 0;
+	if (decode_level(description, 0, pixels, NULL, converted))
+	{
+		alpha = (unsigned char *)converted;
+		for (i = 0; i < count; i++) alpha[i] = (unsigned char)(converted[i] >> 24);
+		glGenTextures(1, &mask);
+		if (mask)
+		{
+			glBindTexture(GL_TEXTURE_2D, mask);
+			xgpu_gl_state_invalidate();
+			glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, alpha);
+			if (glGetError() != GL_NO_ERROR)
+			{
+				glDeleteTextures(1, &mask);
+				mask = 0;
+			}
+		}
+	}
+	free(converted);
+	return mask;
+}
+
+#endif
+
+static void upload(GLuint texture, GLenum target, struct xgpu_texture_description *description,
 	const unsigned char *base, const D3DCOLOR *palette, unsigned char channel_order)
 {
 	struct format_information information = format_information(description->format);
@@ -937,6 +1155,9 @@ static void upload(GLuint texture, GLenum target, const struct xgpu_texture_desc
 	unsigned long face_size = xgpu_texture_face_size(description);
 	unsigned long largest = description->width * description->height * description->depth;
 	BOOL decode_compressed = FALSE;
+#ifndef HALO_GLES
+	BOOL base_opaque = FALSE;
+#endif
 	unsigned long *converted;
 	unsigned char *astc = NULL;
 	unsigned long face, level;
@@ -1090,11 +1311,239 @@ static void upload(GLuint texture, GLenum target, const struct xgpu_texture_desc
 				else
 					glTexImage2D(image_target, (GLint)level, GL_RGBA8, width, height, 0, GL_BGRA, GL_UNSIGNED_BYTE, converted);
 			}
+#ifndef HALO_GLES
+			if (level == 0 && target == GL_TEXTURE_2D && modern_shadows_enabled() && custom_edition_channel_sources[channel_order][3] == 3 && information.kind != _texel_p8)
+				base_opaque = base_level_opaque(information.kind, source, converted, width, height);
+#endif
 		}
 	}
 	free(converted);
 	free(astc);
-	texture_dump(target, description);
+#ifndef HALO_GLES
+	if (base_opaque)
+	{
+		GLenum error = glGetError();
+		if (error == GL_NO_ERROR) description->base_opaque = TRUE;
+		else platform_log("textures: opacity unknown after GL error %lx", (unsigned long)error);
+	}
+#endif
+	texture_dump(target, description, GL_BGRA);
+}
+
+#ifndef HALO_GLES
+/* The renderer uploads many textures in the same frame. GL has consumed
+the client pixels when it returns, so the next upload can reuse their pages. */
+static unsigned long *mcc_decode_buffer;
+static unsigned long mcc_decode_capacity;
+
+void xgpu_mcc_decode_dispose(void)
+{
+	if (!mcc_decode_buffer) return;
+	free(mcc_decode_buffer);
+	mcc_decode_buffer = NULL;
+	mcc_decode_capacity = 0;
+}
+#endif
+
+static unsigned long *mcc_decode_pixels(unsigned long count, unsigned long **temporary)
+{
+#ifndef HALO_GLES
+	/* (free before growing in the 32-bit address space, and keep at
+	most one 2048-square level until the next frame) */
+	if (count > mcc_decode_capacity) xgpu_mcc_decode_dispose();
+	if (count <= 2048UL * 2048)
+	{
+		if (!mcc_decode_buffer)
+		{
+			mcc_decode_buffer = malloc(count * sizeof(unsigned long));
+			if (mcc_decode_buffer) mcc_decode_capacity = count;
+		}
+		return mcc_decode_buffer;
+	}
+#endif
+	*temporary = malloc(count * sizeof(unsigned long));
+	return *temporary;
+}
+
+/* MCC bounded immutable upload. The original guest-memory uploader above
+ * remains unchanged; native format decoding is shared, ownership is separate. */
+BOOL xgpu_mcc_texture_upload(GLuint texture, GLenum target, struct xgpu_texture_description *description,
+	void const *pixels, unsigned long bytes, const D3DCOLOR *palette)
+{
+	const unsigned char *base = pixels;
+	struct format_information information = format_information(description->format);
+	unsigned long face_count = description->cube_map ? 6 : 1;
+	unsigned long face_size = xgpu_texture_face_size(description);
+	unsigned long largest = description->width * description->height * description->depth;
+	BOOL decode_compressed = FALSE;
+	GLenum pixel_format = GL_BGRA;
+#ifndef HALO_GLES
+	BOOL base_opaque = FALSE;
+	BOOL storage = FALSE;
+#endif
+	unsigned long *converted, *temporary = NULL;
+	unsigned long face, level;
+	GLenum gl_error;
+	GLint maximum;
+	description->base_opaque = FALSE;
+	/* MCC effects can use a 15360-pixel strip. Keep the legacy texture cache's
+	 * size policy unchanged; this entry point owns only checked MCC pixels. */
+	if (!base || !description->width || !description->height || !description->depth ||
+		description->width > 16384 || description->height > 16384 || description->depth > 512 ||
+		(description->depth > 1 && (description->width > 512 || description->height > 512)) ||
+		!description->levels || description->levels > 14 || !face_size || face_size > bytes / face_count ||
+		information.kind == _texel_unknown) goto failed;
+	glGetIntegerv(target == GL_TEXTURE_CUBE_MAP ? GL_MAX_CUBE_MAP_TEXTURE_SIZE :
+		target == GL_TEXTURE_3D ? GL_MAX_3D_TEXTURE_SIZE : GL_MAX_TEXTURE_SIZE, &maximum);
+	if (maximum <= 0 || description->width > (unsigned long)maximum ||
+		description->height > (unsigned long)maximum || description->depth > (unsigned long)maximum) {
+		platform_log("mcc textures: %lux%lux%lu exceeds this GPU's %d-texel limit",
+			description->width,description->height,description->depth,maximum);
+		goto failed;
+	}
+	/* Account for this upload's errors independently of earlier rendering. */
+	gl_error = glGetError();
+	if (gl_error != GL_NO_ERROR)
+		platform_log("mcc textures: prior GL error %lx", (unsigned long)gl_error);
+
+#ifdef HALO_GLES
+	decode_compressed = description->compressed && !xgpu_capabilities.s3tc;
+#endif
+#ifdef HALO_WEB
+	/* WebGL S3TC accepts only 2D faces with block-aligned dimensions.
+	 * Decode other MCC shapes before uploading them as ordinary RGBA. */
+	decode_compressed |= description->compressed &&
+		(target == GL_TEXTURE_3D || (description->width & 3) || (description->height & 3));
+#endif
+	converted = description->compressed && !decode_compressed ? NULL : mcc_decode_pixels(largest, &temporary);
+	if (!converted && !(description->compressed && !decode_compressed))
+	{
+		platform_log("mcc textures: no memory to convert a %lux%lux%lu texture; it is not drawn",
+			description->width, description->height, description->depth);
+		goto failed;
+	}
+	glBindTexture(target, texture);
+	xgpu_gl_state_invalidate();
+	/* The bridge owns a fresh texture for this whole mip chain. Allocate it
+	   once so the driver needn't redefine storage as each level arrives. */
+#ifndef HALO_GLES
+	if (target == GL_TEXTURE_2D && !description->compressed &&
+		description->levels <= 1 + floor_log2(description->width > description->height ?
+			description->width : description->height))
+	{
+		glTexStorage2D(target, description->levels, GL_RGBA8, description->width, description->height);
+		storage = TRUE;
+		pixel_format = GL_RGBA;
+	}
+#endif
+	/* WebGL has no texture swizzle; converted channels are ordered below. */
+#ifndef HALO_WEB
+	{
+		GLint channels[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
+
+#ifdef HALO_GLES
+		/* converted texels are BGRA in memory (32-bit ARGB words); ES takes
+		RGBA */
+		if (converted)
+#else
+		/* Store BGRA bytes unchanged. Swap red and blue when sampling
+		   instead of asking the driver to convert the entire image. */
+		if (storage)
+#endif
+		{
+			channels[0] = GL_BLUE;
+			channels[2] = GL_RED;
+		}
+
+		glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, channels[0]);
+		glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, channels[1]);
+		glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, channels[2]);
+		glTexParameteri(target, GL_TEXTURE_SWIZZLE_A, channels[3]);
+	}
+#endif
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, (GLint)description->levels - 1);
+	for (face = 0; face < face_count; face++)
+	{
+		GLenum image_target = description->cube_map ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + face : target;
+
+		for (level = 0; level < description->levels; level++)
+		{
+			const unsigned char *source = base + face * face_size + xgpu_texture_level_offset(description, level);
+			GLsizei width = (GLsizei)level_dimension(description->width, level);
+			GLsizei height = (GLsizei)level_dimension(description->height, level);
+			GLsizei depth = (GLsizei)level_dimension(description->depth, level);
+
+			if (description->compressed && !decode_compressed)
+			{
+				if (target == GL_TEXTURE_3D)
+					glCompressedTexImage3D(image_target, (GLint)level, compressed_format(information.kind), width, height, depth, 0,
+						(GLsizei)level_bytes(description, level), source);
+				else
+					glCompressedTexImage2D(image_target, (GLint)level, compressed_format(information.kind), width, height, 0,
+						(GLsizei)level_bytes(description, level), source);
+			}
+			else
+			{
+#ifdef HALO_GLES
+				if (decode_compressed)
+					dxt_decode_level(information.kind, source, (unsigned long)width, (unsigned long)height,
+						(unsigned long)depth, converted);
+				else
+#endif
+				if (!decode_level(description, level, source, palette, converted))
+				{
+					platform_log("mcc textures: no memory to convert a %lux%lux%lu texture; it is not drawn",
+						description->width, description->height, description->depth);
+					free(temporary);
+					goto failed;
+				}
+#ifdef HALO_WEB
+				/* Decoders produce ARGB words (BGRA bytes). Change only our
+				 * upload buffer, including every mip and volume slice. */
+				{
+					unsigned long texel, count = (unsigned long)width * height * depth;
+					for (texel = 0; texel < count; texel++)
+					{
+						unsigned long value = converted[texel];
+						converted[texel] = (value & 0xff00ff00UL) |
+							((value >> 16) & 0xffUL) | ((value & 0xffUL) << 16);
+					}
+				}
+#endif
+#ifndef HALO_GLES
+				if (storage)
+					glTexSubImage2D(target, (GLint)level, 0, 0, width, height, pixel_format, GL_UNSIGNED_BYTE, converted);
+				else
+#endif
+				if (target == GL_TEXTURE_3D)
+					glTexImage3D(image_target, (GLint)level, GL_RGBA8, width, height, depth, 0, GL_BGRA, GL_UNSIGNED_BYTE, converted);
+				else
+					glTexImage2D(image_target, (GLint)level, GL_RGBA8, width, height, 0, GL_BGRA, GL_UNSIGNED_BYTE, converted);
+			}
+#ifndef HALO_GLES
+			if (level == 0 && target == GL_TEXTURE_2D && modern_shadows_enabled() && information.kind != _texel_p8)
+				base_opaque = base_level_opaque(information.kind, source, converted, width, height);
+#endif
+		}
+	}
+	free(temporary);
+	gl_error = glGetError();
+	if (gl_error != GL_NO_ERROR) {
+		platform_log("mcc textures: upload failed, GL error %lx", (unsigned long)gl_error);
+		goto failed;
+	}
+#ifndef HALO_GLES
+	description->base_opaque = base_opaque;
+#endif
+	texture_dump(target, description, pixel_format);
+	return TRUE;
+failed:
+#ifndef HALO_GLES
+	xgpu_mcc_decode_dispose();
+#endif
+	return FALSE;
 }
 
 /* ---------- cache */
@@ -1179,6 +1628,43 @@ static unsigned long palette_hash(const D3DCOLOR *palette)
 	return hash ? hash : 1;
 }
 
+/* Draws bind the same few palettes again and again. Each is remembered with
+a copy of its colors: comparing them is several times faster than hashing
+them again (each step of the hash waits on the one before), and finds a
+palette rewritten in place as surely as hashing it does. */
+#define RECENT_PALETTE_COUNT 16
+
+static struct
+{
+	const D3DCOLOR *address;
+	unsigned long hash;
+	D3DCOLOR colors[256];
+} recent_palettes[RECENT_PALETTE_COUNT];
+
+static unsigned long palette_hash_recent(const D3DCOLOR *palette)
+{
+	unsigned long slot, index;
+	D3DCOLOR difference = 0;
+
+	if (!palette)
+		return 0;
+	/* (every bit of the address mixed into the top ones: palettes may lie a
+	palette or a page apart) */
+	slot = ((((unsigned long)palette >> 6) * 2654435761UL & 0xffffffffUL) >> 24) % RECENT_PALETTE_COUNT;
+	if (recent_palettes[slot].address == palette)
+	{
+		/* (every color compared, without stopping early: it vectorizes) */
+		for (index = 0; index < 256; index++)
+			difference |= recent_palettes[slot].colors[index] ^ palette[index];
+		if (!difference)
+			return recent_palettes[slot].hash;
+	}
+	memcpy(recent_palettes[slot].colors, palette, sizeof(recent_palettes[slot].colors));
+	recent_palettes[slot].address = palette;
+	recent_palettes[slot].hash = palette_hash(recent_palettes[slot].colors);
+	return recent_palettes[slot].hash;
+}
+
 #ifdef HALO_ANDROID
 void android_ce_texture_gpu_forget(const void *resource)
 {
@@ -1193,8 +1679,9 @@ void android_ce_texture_gpu_forget(const void *resource)
 			*link = entry->next;
 			glDeleteTextures(1, &entry->texture);
 			if (entry->hud_upscale)
-				glDeleteTextures(1, &entry->hud_upscale);
+				hud_hires_upscale_release(entry->hud_upscale);
 			texture_drop_serial++;
+			texture_lookup_serial++;
 			free(entry);
 		}
 		else
@@ -1215,6 +1702,7 @@ static BOOL texture_entry_pixels_valid(const struct texture_entry *entry)
 	return platform_is_contiguous((void *)entry->address) &&
 		platform_is_contiguous((void *)(entry->address + entry->size - 1));
 }
+
 /* display.high_res_hud, read again only when a setting changes: it is asked
 at every bind, and config_boolean takes the settings' lock and looks the name
 up among them all */
@@ -1238,6 +1726,12 @@ static GLuint texture_entry_result(struct texture_entry *entry, GLenum *target,
 {
 	*target = entry->target;
 	*description = entry->description;
+
+	/* CE's linear bitmap pixels use normalized coordinates. Engine-created
+	textures, including the Xbox loading picture, retain texel coordinates.
+	Keep the stored description unchanged: decoding still needs its pitch. */
+	if (entry->description.linear && custom_edition_texels_normalized(entry->address))
+		description->linear = FALSE;
 	/* (the high-res text's atlas, for its placeholder bitmap: text_hires.h) */
 	{
 		GLuint atlas = text_hires_atlas_texture(entry->data);
@@ -1324,25 +1818,54 @@ static GLuint texture_entry_result(struct texture_entry *entry, GLenum *target,
 	return entry->texture;
 }
 
+/* texture_entry_result, saying whether it gave the texture's own pixels as
+they are, which the same lookup gives again while xgpu_texture_lookup_serial
+and the memory watch serial stay the same */
+static GLuint texture_entry_given(struct texture_entry *entry, BOOL palettized, BOOL no_cache, GLenum *target,
+	struct xgpu_texture_description *description)
+{
+	GLuint texture = texture_entry_result(entry, target, description);
+
+	description->direct = texture == entry->texture && !palettized && !no_cache && !description->hires &&
+		!description->ce_meter_channels;
+	description->base_opaque &= description->direct;
+	return texture;
+}
+
 GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *target,
 	struct xgpu_texture_description *description)
 {
-	DWORD data = resource[1], format_word = resource[3], size_word = resource[4];
-	struct texture_entry **bucket = &texture_buckets[bucket_index(data, format_word, size_word)];
+	GLuint mcc_texture;
+	DWORD data, format_word, size_word;
+	struct texture_entry **bucket;
 	struct texture_entry *entry;
 	unsigned long generation;
-	BOOL palettized = ((format_word & D3DFORMAT_FORMAT_MASK) >> D3DFORMAT_FORMAT_SHIFT) == 0x0b;
-	unsigned long hash = palettized ? palette_hash(palette) : 0;
+	BOOL palettized;
+	unsigned long hash;
 
 	struct texture_entry *oldest_variant = NULL;
 	unsigned long variant_count = 0;
 	static int no_cache = -1;
-	unsigned long recent = bucket_index(data, format_word, size_word) % RECENT_TEXTURE_COUNT;
-	unsigned long watch_serial = memory_watch_serial();
+	unsigned long recent;
+	unsigned long watch_serial;
 #ifdef HALO_ANDROID
 	unsigned long ce_bytes;
-	const void *ce_pixels = android_texture_fixes ? android_ce_texture_pixels(resource, &ce_bytes) : NULL;
-	const void *ce_resource = ce_pixels ? resource : NULL;
+	const void *ce_pixels;
+	const void *ce_resource;
+#endif
+
+	/* Registered MCC headers bypass the native texture and memory-watch caches. */
+	if (xgpu_mcc_texture_get(resource, palette, &mcc_texture, target, description))
+		return mcc_texture;
+	data = resource[1]; format_word = resource[3]; size_word = resource[4];
+	bucket = &texture_buckets[bucket_index(data, format_word, size_word)];
+	palettized = ((format_word & D3DFORMAT_FORMAT_MASK) >> D3DFORMAT_FORMAT_SHIFT) == 0x0b;
+	hash = palettized ? palette_hash_recent(palette) : 0;
+	recent = bucket_index(data, format_word, size_word) % RECENT_TEXTURE_COUNT;
+	watch_serial = memory_watch_serial();
+#ifdef HALO_ANDROID
+	ce_pixels = android_texture_fixes ? android_ce_texture_pixels(resource, &ce_bytes) : NULL;
+	ce_resource = ce_pixels ? resource : NULL;
 #endif
 
 	/* (a texture that is not palettized has the one entry, until one is
@@ -1359,7 +1882,7 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 		if (recent_textures[recent].watch_serial == watch_serial)
 		{
 			entry->last_used_frame = texture_frame;
-			return texture_entry_result(entry, target, description);
+			return texture_entry_given(entry, FALSE, FALSE, target, description);
 		}
 	}
 
@@ -1425,7 +1948,7 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 		}
 		entry->generation = 0;
 		entry->override = -1;
-		glGenTextures(1, &entry->texture);
+		entry->texture = xgpu_texture_name_new();
 		entry->next = *bucket;
 		*bucket = entry;
 	}
@@ -1465,7 +1988,7 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 		/* (which bitmap is here may have changed with the pixels) */
 		if (entry->hud_upscale)
 		{
-			glDeleteTextures(1, &entry->hud_upscale);
+			hud_hires_upscale_release(entry->hud_upscale);
 			entry->hud_upscale = 0;
 			xgpu_gl_state_invalidate();
 		}
@@ -1480,6 +2003,11 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 				xgpu_texture_level_offset(&entry->description, 1) : xgpu_texture_face_size(&entry->description));
 			if (entry->override >= 0 && !hud_hires_override_texture(entry->override, &levels))
 				entry->override = -1;
+		}
+		if (entry->description.base_opaque)
+		{
+			entry->description.base_opaque = FALSE;
+			xgpu_texture_lookups_changed(); /* invalidate proofs on already queued draws */
 		}
 		if (entry->override < 0 && entry->size && texture_entry_pixels_valid(entry))
 		{
@@ -1500,6 +2028,9 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 			}
 			upload(entry->texture, entry->target, &entry->description, (const unsigned char *)entry->address, palette,
 				custom_edition_texels_order(entry->address));
+			/* A guest write during transfer makes the classification uncertain. */
+			if (entry->description.base_opaque && watch_serial != memory_watch_serial())
+				entry->description.base_opaque = FALSE;
 			xgpu_statistics_texture_upload(entry->size);
 		}
 	}
@@ -1516,7 +2047,7 @@ GLuint xgpu_texture_get(const DWORD *resource, const D3DCOLOR *palette, GLenum *
 		recent_textures[recent].ce_resource = ce_resource;
 #endif
 	}
-	return texture_entry_result(entry, target, description);
+	return texture_entry_given(entry, palettized, no_cache != 0, target, description);
 }
 
 void xgpu_texture_cache_begin_frame(void)
@@ -1525,6 +2056,11 @@ void xgpu_texture_cache_begin_frame(void)
 	unsigned long changed = hud_hires_settings_changed();
 	Uint64 now;
 
+#ifndef HALO_GLES
+	xgpu_mcc_decode_dispose();
+#endif
+	/* (and each texture's last use is counted again: a lookup each frame) */
+	texture_lookup_serial++;
 	/* Refresh only map bitmaps belonging to the setting that changed. Keep
 	 * decoded replacement art and world textures; rebuild native pixels on
 	 * demand too, since an override may have skipped their first upload. */
@@ -1569,9 +2105,10 @@ void xgpu_texture_cache_begin_frame(void)
 				*link = entry->next;
 				glDeleteTextures(1, &entry->texture);
 				if (entry->hud_upscale)
-					glDeleteTextures(1, &entry->hud_upscale);
+					hud_hires_upscale_release(entry->hud_upscale);
 				xgpu_gl_state_invalidate();
 				texture_drop_serial++;
+				texture_lookup_serial++;
 				free(entry);
 			}
 			else

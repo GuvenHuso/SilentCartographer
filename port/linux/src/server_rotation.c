@@ -15,6 +15,7 @@ A dedicated server's rotation and gametype rules (server_rotation.h).
 #include "platform.h"
 #include "port_config.h"
 #include "posix.h"
+#include "../game/mcc_server.h"
 #endif
 
 /* ---------- the rules */
@@ -31,7 +32,9 @@ static const char *const vehicle_set_words[] =
 	/* (its enum game_engine_vehicles) */
 	"default", "none", "warthog", "ghost", "scorpion", NULL,
 };
-static const char *const goal_radar_words[] = { "motion_tracker", "nav_point", "none", NULL };
+/* (game_engine.c's enum goal_radar: nav_point_in_view shows none on a build
+without it) */
+static const char *const goal_radar_words[] = { "motion_tracker", "nav_point", "none", "nav_point_in_view", NULL };
 static const char *const friendly_fire_words[] = { "on", "off", "shields_only", "explosives_only", NULL };
 static const char *const radar_players_words[] = { "all", "friends", "none", NULL };
 static const char *const loadout_words[] = { "category", "custom", NULL };
@@ -67,6 +70,8 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_BOOLEAN("no_shields", NULL, "universal", ALL, "Players have no shields"),
 	RULE_BOOLEAN("invisible", NULL, "universal", ALL, "Players are always camouflaged"),
 	RULE_BOOLEAN("generic_equipment", NULL, "universal", ALL, "Every map starts players with the same weapons"),
+	RULE_BOOLEAN("vehicle_riding", "riding", "universal", ALL, "Players standing on a vehicle are carried by it"),
+	RULE_BOOLEAN("enemy_vehicle_entry", NULL, "universal", ALL, "Enter empty seats in vehicles occupied by opponents"),
 	RULE_CHOICE("weapon_set", "weapons", "universal", ALL, weapon_set_words, "The weapons on the map"),
 	RULE_CHOICE("vehicle_set", "vehicles", "universal", ALL, vehicle_set_words, "The vehicles on the map"),
 	RULE_CHOICE("goal_radar", NULL, "universal", ALL, goal_radar_words,
@@ -87,6 +92,10 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_CHOICE("secondary_weapon", NULL, "options", ALL, loadout_weapon_words,
 		"A custom loadout's second weapon"),
 	RULE_BOOLEAN("no_map_weapons", NULL, "options", ALL, "No weapons lie on the map"),
+	RULE_INTEGER("frag_grenades", NULL, "options", ALL, 0, 4,
+		"Frag grenades each player spawns with; no rule for the game's usual"),
+	RULE_INTEGER("plasma_grenades", NULL, "options", ALL, 0, 4,
+		"Plasma grenades each player spawns with; no rule for the game's usual"),
 	RULE_CHOICE("team_vehicles", NULL, "options", ALL, team_vehicles_words,
 		"Each team's vehicles: the vehicle set's (gametype), every one the map places (pc), or the counts below (custom)"),
 	RULE_INTEGER("warthogs", NULL, "options", ALL, 0, 4, "Warthogs of each team, with team_vehicles custom"),
@@ -110,6 +119,8 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_BOOLEAN("no_kill_penalty", NULL, "slayer", _server_engine_slayer, "No point taken for a suicide"),
 	RULE_BOOLEAN("kill_in_order", NULL, "slayer", _server_engine_slayer, "Players must be killed in order"),
 	RULE_BOOLEAN("moving_hill", NULL, "king", _server_engine_king, "The hill moves"),
+	RULE_INTEGER("multi_hill", "hills", "king", _server_engine_king, 0, 5,
+		"Hills in play at once, 2 to 5; 0 or 1 for one"),
 	RULE_BOOLEAN("random_start", NULL, "oddball", _server_engine_oddball, "The ball starts at a random place"),
 	RULE_BOOLEAN("ball_spawn_delay", NULL, "oddball", _server_engine_oddball, "The ball respawns after a delay"),
 	RULE_INTEGER("speed_with_ball", NULL, "oddball", _server_engine_oddball, 0, 3, "The ball carrier's speed"),
@@ -120,6 +131,12 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_INTEGER("race_type", NULL, "race", _server_engine_race, 0, 2, "The kind of race"),
 	RULE_INTEGER("team_scoring", NULL, "race", _server_engine_race, 0, 2, "How a team's laps are counted"),
 };
+
+/* a co-op entry's one rule (not a gametype's, so not in the table above) */
+static const char *const coop_difficulty_words[] = { "easy", "normal", "hard", "impossible", NULL };
+const struct server_rule_definition server_coop_difficulty_rule =
+	RULE_CHOICE("difficulty", NULL, "coop", ALL, coop_difficulty_words,
+		"The co-op level's difficulty, in place of server.coop_difficulty");
 
 int server_rule_definition_count(void)
 {
@@ -335,7 +352,7 @@ int server_rotation_parse_entry(const char *text, int length, struct server_entr
 	{
 		char *map = copy;
 		size_t map_length;
-		char prefix[12] = "";
+		char prefix[12] = "", mcc_prefix[9] = "";
 
 		while (is_space(*map))
 			map++;
@@ -357,7 +374,17 @@ int server_rotation_parse_entry(const char *text, int length, struct server_entr
 		/* (custom_maps\ in any case) */
 		if (map_length >= 12 && map[11] == '\\')
 			snprintf(prefix, sizeof(prefix), "%.11s", map);
-		if (text_equal_case(prefix, "custom_maps"))
+		/* Explicit MCC names are resolved by the MCC adapter. Bare names
+		retain their Xbox/CE lookup order. */
+		if (map_length >= 9 && map[8] == '\\')
+			snprintf(mcc_prefix, sizeof(mcc_prefix), "%.8s", map);
+		if (text_equal_case(mcc_prefix, "mcc_maps"))
+		{
+			entry->map_kind = _server_map_mcc;
+			snprintf(entry->level, sizeof(entry->level), "%s", map);
+			snprintf(entry->map_name, sizeof(entry->map_name), "%s", strrchr(map, '\\') + 1);
+		}
+		else if (text_equal_case(prefix, "custom_maps"))
 		{
 			entry->map_kind = _server_map_custom;
 			memcpy(entry->map, "custom_maps", 11);
@@ -460,7 +487,9 @@ int server_rotation_parse_entry(const char *text, int length, struct server_entr
 			value_length = strlen(value_text);
 			while (value_length && is_space(value_text[value_length - 1]))
 				value_text[--value_length] = 0;
-			definition = server_rule_find(rule);
+			/* (a co-op entry's difficulty: in place of server.coop_difficulty) */
+			definition = !strcmp(entry->gametype, "coop") && text_equal_case(rule, server_coop_difficulty_rule.key) ?
+				&server_coop_difficulty_rule : server_rule_find(rule);
 			if (!definition)
 			{
 				snprintf(entry->rejected, sizeof(entry->rejected), "no rule is named \"%s\"", rule);
@@ -586,6 +615,8 @@ first of its spellings found, into path */
 static int map_file(const char *folder, const char *name, char *path, int size)
 {
 	char xbox_path[512];
+	char file_name[300];
+	char on_disk[300];
 	long version, type;
 
 	if (folder[0] == 'd' && folder[1] == ':')
@@ -596,6 +627,15 @@ static int map_file(const char *folder, const char *name, char *path, int size)
 	else
 	{
 		snprintf(path, (size_t)size, "%s/%s.map", folder, name);
+		/* (a file named in other letters' case, cmt_Snow_Grove.map: the maps'
+		list names each in lower case, and the game finds it in any case, as
+		platform_translate_path does) */
+		snprintf(file_name, sizeof(file_name), "%s.map", name);
+		if (!server_map_header(path, &version, &type) &&
+			posix_find_entry_case_insensitive(folder, file_name, on_disk, sizeof(on_disk)))
+		{
+			snprintf(path, (size_t)size, "%s/%s", folder, on_disk);
+		}
 	}
 	return server_map_header(path, &version, &type);
 }
@@ -639,6 +679,11 @@ void server_rotation_resolve(struct server_entry *entry)
 
 	if (entry->rejected[0])
 		return;
+	if (entry->map_kind == _server_map_mcc)
+	{
+		mcc_server_resolve(entry);
+		return;
+	}
 	custom_maps_folder(folder, sizeof(folder));
 	/* a name: the Xbox's map of it, else Custom Edition's */
 	if (entry->map_kind == _server_map_name)
@@ -744,6 +789,7 @@ int server_maps_each(void (*each)(void *context, const char *name, const char *l
 	count = maps_in_folder(folder, 0, each, context);
 	custom_maps_folder(folder, sizeof(folder));
 	count += maps_in_folder(folder, 1, each, context);
+	count += mcc_server_maps_each(each, context);
 	return count;
 }
 

@@ -40,6 +40,8 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
   // master_list.c's master_list_read_defaults)
   const DEFAULT_MASTERS = [
     { url: 'https://master.opencommunityedition.com', key: 'ed25519:89f4eda71229f11f3538679f49ef7fb0c2b407b380093f7f4fe02105b92225aa' },
+    { url: 'https://ocemaster.halobase.net', key: 'ed25519:1d018c4d1e182585948cd807f19133122c1a1484a74dcffa7792d18012573459' },
+    { url: 'https://masterce.unicade.io', key: 'ed25519:22aa04b7cf041af39c2e9765b5da10989254ed49fa23b730cd90e6d36a0a411a' },
   ];
   const LISTING_LABEL = 'hceu-lobby-1';
   // a listing (p2p_lobby.c listing_make): HL, format 1, network version, flags,
@@ -217,7 +219,7 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
   }
 
   // {invite (64 hex, or '' with a password), locked, verified, dedicated,
-  // name, map, gametype, players, max_players, teams, in_progress,
+  // name, map, gametype, players, bots (null if unknown), max_players, teams, in_progress,
   // network_version} of a listing's base64, or null when it is not one, its
   // signature fails, or the browser cannot check it
   async function decodeListing(subtle, base64) {
@@ -249,8 +251,11 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
       texts.push(text.join('').split('\0')[0]);
       offset += length;
     }
+    if (offset + 8 + 64 !== bytes.length) return null;
+    // Stamp format 1 separates humans and bots even when the host advertises version 44.
+    const bots = bytes[offset + 1] === 1 ? bytes[offset + 2] : null;
+    if (bots !== null && (!counts[1] || counts[1] > 128 || counts[0] + bots > counts[1])) return null;
     offset += 8;
-    if (offset + 64 !== bytes.length) return null;
     const hostKey = await importKey(subtle, key);
     if (!hostKey) return null;
     const label = new TextEncoder().encode(LISTING_LABEL);
@@ -269,18 +274,18 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
     const hash = new Uint8Array(await subtle.digest('SHA-256', x25519)).slice(0, 16);
     return { invite: locked ? '' : hex(hash) + hex(token), locked, verified: true,
       dedicated: (flags & LISTING_DEDICATED) !== 0, name: texts[0], map: texts[1], gametype: texts[2],
-      players: counts[0], max_players: counts[1], teams: (flags & LISTING_TEAMS) !== 0,
+      players: counts[0], bots, max_players: counts[1], teams: (flags & LISTING_TEAMS) !== 0,
       in_progress: (flags & LISTING_IN_PROGRESS) !== 0, network_version: (bytes[3] << 8) | bytes[4] };
   }
 
   // ---------- fetching
 
   async function fetchMaster(master, options) {
-    const { fetch: get, subtle, now, networkVersion } = options;
-    const query = Number.isInteger(networkVersion) ? `?network_version=${networkVersion}` : '';
+    const { fetch: get, subtle, now } = options;
     let response;
     try {
-      response = await get(`${master.url}/v1/servers${query}`, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
+      // The master's version filter is exact. Hosts can advertise an older compatible version.
+      response = await get(`${master.url}/v1/servers`, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
     } catch {
       return { master, entries: [], error: 'cannot be reached' };
     }
@@ -296,7 +301,7 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
       if (!listing) continue;
       // (what the host signed, over the master's word for it)
       entries.push({ ...entry, name: listing.name, map: listing.map, gametype: listing.gametype, players: listing.players,
-        max_players: listing.max_players, teams: listing.teams, in_progress: listing.in_progress,
+        bots: listing.bots, max_players: listing.max_players, teams: listing.teams, in_progress: listing.in_progress,
         network_version: listing.network_version, invite: listing.invite, locked: listing.locked || entry.password,
         listingVerified: listing.verified, dedicated: entry.dedicated || listing.dedicated });
     }
@@ -304,14 +309,18 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
   }
 
   // what a row shows, and whether Play here can join it
-  function serverRow(entry, networkVersion) {
+  function serverRow(entry, networkVersion, minimumVersion = networkVersion) {
     const players = `${entry.players}/${entry.max_players} players`;
     const game = [entry.map, entry.variant || entry.gametype].filter(Boolean).join(', ');
-    const detail = [game, players, entry.region, entry.dedicated ? 'dedicated' : 'player-hosted',
+    const bots = entry.bots == null ? 'bots unknown' : `${entry.bots} ${entry.bots === 1 ? 'bot' : 'bots'}`;
+    const detail = [game, players, bots, entry.region, entry.dedicated ? 'dedicated' : 'player-hosted',
       entry.publisher && `by ${entry.publisher}`].filter(Boolean).join(' · ');
     let reason = '';
-    if (Number.isInteger(networkVersion) && entry.network_version !== networkVersion) {
-      reason = `Needs network version ${entry.network_version} (this build is ${networkVersion})`;
+    if (!Number.isInteger(networkVersion) || !Number.isInteger(minimumVersion) || minimumVersion < 1 ||
+        minimumVersion > networkVersion || !Number.isInteger(entry.network_version) || entry.network_version < 1) {
+      reason = "Unknown network version. Check in the game's server browser.";
+    } else if (entry.network_version < minimumVersion || entry.network_version > networkVersion) {
+      reason = `Server network version ${entry.network_version}. Check in the game's server browser.`;
     } else if (entry.locked || !entry.invite) {
       reason = 'A password: join it from the game\'s server browser';
     } else if (entry.players >= entry.max_players) {
@@ -332,7 +341,7 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
 
     function render(results) {
       const lists = results.map((result) => result.entries);
-      const rows = mergeServers(lists).map((entry) => serverRow(entry, options.networkVersion()));
+      const rows = mergeServers(lists).map((entry) => serverRow(entry, options.networkVersion(), options.minimumVersion()));
       $('servers-list').replaceChildren(...rows.map((row) => {
         const item = doc.createElement('li');
         const label = doc.createElement('span');
@@ -367,7 +376,7 @@ seconds while the page shows, and joined with Play here (the page's ?join=).
       try {
         const now = () => Math.floor(Date.now() / 1000);
         render(await Promise.all(masters.map((master) => fetchMaster(master, {
-          fetch: root.fetch.bind(root), subtle: root.crypto.subtle, now, networkVersion: options.networkVersion() }))));
+          fetch: root.fetch.bind(root), subtle: root.crypto.subtle, now }))));
       } finally {
         busy = false;
       }

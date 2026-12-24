@@ -1,8 +1,12 @@
 #include "harness.h"
+#define modern_shadows_soft_available() 1
+#ifndef _WIN32
 #include <strings.h>
+#define _stricmp strcasecmp
+#endif
 #define MAXIMUM_STRINGS 32
 #define NUMBEROF(a) ((short)(sizeof(a)/sizeof((a)[0])))
-#define _stricmp strcasecmp
+
 struct widget_instance {
  long definition_tag_index; short type;
  struct widget_instance *parent,*child,*next;
@@ -21,6 +25,7 @@ static boolean config_boolean(char const *name){(void)name;return FALSE;}
 static int config_writes;
 static boolean config_write(char const *name,char const *value){(void)name;(void)value;config_writes++;return TRUE;}
 static void platform_log(char const *format,...){(void)format;}
+#define ui_widget_port_going_back() FALSE
 /* player_link.c: the master a refusing server needs, and what OK does */
 static int needed_master=-1,begun=-1,begin_count,unlink_count;
 static int player_link_needed_master(void){return needed_master;}
@@ -31,6 +36,9 @@ static struct pc_menu_setting *pc_menu_setting_get(long definition_index){return
 /* Video Setup's Resolution Scaling and Render Resolution rows, one of them
 greyed: never this screen's spinner */
 static boolean resolution_row_unused(struct widget_instance const *widget){(void)widget;return FALSE;}
+static int lighting_menu_text(const char *name, char *text, unsigned int size, int defaults) { return -1; }
+static int lighting_menu_write(const char *name, const char *value) { return -1; }
+static long config_integer(const char *name) { return 0; }
 #include "under_test.inc"
 static struct widget_instance spinner;
 /* the screen opened (the spinner's "port setting load"), the spinner moved

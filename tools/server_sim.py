@@ -76,10 +76,10 @@ COMMAND_LINE = 511
 ROTATION_TEXT = 4096
 ENTRY_TEXT = 255
 NOTICE_SIZE = 128
-NETWORK_VERSION = 38
+NETWORK_VERSION = 46
 # the RCON's hello's capabilities, and the status's (server_http.c's server_http_capabilities)
 CAPABILITIES = ["events", "status", "rotation", "settings", "bans", "owner_web", "ban_address", "stop",
-                "event_addresses", "identity", "vpn", "link"]
+                "event_addresses", "identity", "vpn", "link", "ops"]
 # the VPN policy's netlist (server_netlist.c): a master's list the simulator holds, and the addresses it lists
 VPN_LISTED = ("198.51.100.0", "198.51.100.255")
 VPN_REASONS = ("vpn_link_required", "vpn_blocked", "vpn_link_invalid", "vpn_link_too_new", "vpn_link_in_use")
@@ -195,6 +195,7 @@ BUILTINS = {
     "swat": ("slayer", True, "SWAT"), "infection": ("slayer", True, "Infection"), "gun_game": ("slayer", False, "Gun Game"),
     "hardcore": ("slayer", True, "Hardcore"), "hardcore_ctf": ("ctf", True, "HC CTF"),
     "hardcore_oddball": ("oddball", True, "HC Oddball"), "hardcore_king": ("king", True, "HC King"),
+    "headhunter": ("king", False, "Headhunter"), "team_headhunter": ("king", True, "Team Hunter"),
 }
 GAMETYPE_ALIASES = {"ffa": "slayer", "ffa_slayer": "slayer", "teamslayer": "team_slayer", "tslayer": "team_slayer",
                     "koth": "king", "team_koth": "team_king", "iron_ctf": "ironctf", "teamrace": "team_race",
@@ -229,13 +230,15 @@ SCHEMA = [
     _field("universal", "no_shields", "boolean", "Players have no shields"),
     _field("universal", "invisible", "boolean", "Players are always camouflaged"),
     _field("universal", "generic_equipment", "boolean", "Every map starts players with the same weapons"),
+    _field("universal", "vehicle_riding", "boolean", "Players standing on a vehicle are carried by it", alias="riding"),
+    _field("universal", "enemy_vehicle_entry", "boolean", "Enter empty seats in vehicles occupied by opponents"),
     _field("universal", "weapon_set", "choice", "The weapons on the map", alias="weapons",
            choices=["normal", "pistols", "rifles", "plasma", "sniper", "no_sniping", "rocket_launchers", "shotguns",
                     "short_range", "human", "no_grenades", "covenant", "classic", "heavy"]),
     _field("universal", "vehicle_set", "choice", "The vehicles on the map", alias="vehicles",
            choices=["default", "none", "warthog", "ghost", "scorpion"]),
     _field("universal", "goal_radar", "choice", "How the flag, the ball or the hill is shown",
-           choices=["motion_tracker", "nav_point", "none"]),
+           choices=["motion_tracker", "nav_point", "none", "nav_point_in_view"]),
     _field("options", "time_limit", "integer", "The game's minutes; 0 for no limit", alias="time", low=0, high=1440),
     _field("options", "friendly_fire", "choice", "Damage to teammates", alias="ff",
            choices=["on", "off", "shields_only", "explosives_only"]),
@@ -250,6 +253,10 @@ SCHEMA = [
     _field("options", "primary_weapon", "choice", "A custom loadout's first weapon", choices=LOADOUT_WEAPONS),
     _field("options", "secondary_weapon", "choice", "A custom loadout's second weapon", choices=LOADOUT_WEAPONS),
     _field("options", "no_map_weapons", "boolean", "No weapons lie on the map"),
+    _field("options", "frag_grenades", "integer", "Frag grenades each player spawns with; no rule for the game's usual",
+           low=0, high=4),
+    _field("options", "plasma_grenades", "integer", "Plasma grenades each player spawns with; no rule for the game's "
+           "usual", low=0, high=4),
     _field("options", "team_vehicles", "choice", "Each team's vehicles: the vehicle set's (gametype), every one the "
            "map places (pc), or the counts below (custom)", choices=["gametype", "pc", "custom"]),
     _field("options", "warthogs", "integer", "Warthogs of each team, with team_vehicles custom", low=0, high=4),
@@ -271,6 +278,8 @@ SCHEMA = [
     _field("slayer", "no_kill_penalty", "boolean", "No point taken for a suicide", engine="slayer"),
     _field("slayer", "kill_in_order", "boolean", "Players must be killed in order", engine="slayer"),
     _field("king", "moving_hill", "boolean", "The hill moves", engine="king"),
+    _field("king", "multi_hill", "integer", "Hills in play at once, 2 to 5; 0 or 1 for one", engine="king",
+           low=0, high=5, alias="hills"),
     _field("oddball", "random_start", "boolean", "The ball starts at a random place", engine="oddball"),
     _field("oddball", "ball_spawn_delay", "boolean", "The ball respawns after a delay", engine="oddball"),
     _field("oddball", "speed_with_ball", "integer", "The ball carrier's speed", engine="oddball", low=0, high=3),
@@ -303,10 +312,11 @@ def default_settings():
     port_config.c's order), as GET /api/settings sends them: typed values,
     and choices, min and max where they are known (null otherwise)"""
     return [
-        _setting("network.shield_effects", "string", "stock", "Host: the shield effects every player of a network "
-                 "game sees, whatever their own.", "HALO_NET_SHIELD_EFFECTS",
+        _setting("network.shield_effects", "string", "stock", "Glow and overshield effects for everyone.", "HALO_NET_SHIELD_EFFECTS",
                  choices=["stock", "glow", "light_show", "overshield", "glow_overshield", "light_show_overshield",
                           "players"]),
+        _setting("network.allow_shield_look", "boolean", False, "Allow each player to choose their shield look.",
+                 "HALO_NET_ALLOW_SHIELD_LOOK"),
         _setting("network.voice_lobby", "boolean", True, "Hosting: voice chat in the lobby, before and after a game.",
                  "HALO_NET_VOICE_LOBBY"),
         _setting("network.voice_mode", "string", "team_global_enemy_proximity", "Hosting: voice chat in a game.",
@@ -333,7 +343,7 @@ def default_settings():
         _setting("network.map_share", "boolean", True, "Hosting: send a player who joins without the game's Custom "
                  "Edition map the map.", "HALO_NET_MAP_SHARE"),
         _setting("network.map_share_upload", "integer", 1024, "Hosting: the most kilobytes a second the host sends "
-                 "of maps (16 to 20480).", "HALO_NET_MAP_SHARE_UPLOAD", low=16, high=20480),
+                 "of maps (16 to 256000).", "HALO_NET_MAP_SHARE_UPLOAD", low=16, high=256000),
         _setting("network.coop_friendly_fire", "string", "on", "Whether the players of an online co-op game hurt "
                  "each other.", "HALO_NET_COOP_FRIENDLY_FIRE", choices=["off", "on", "shields_only", "explosives_only"]),
         _setting("network.coop_ally_friendly_fire", "boolean", True, "Whether the players of an online co-op game "
@@ -343,6 +353,11 @@ def default_settings():
                  "HALO_NET_COOP_TEAM_WIPE", choices=["auto", "revert", "respawn"]),
         _setting("network.coop_player_collisions", "boolean", True, "Whether the players of an online co-op game bump "
                  "into each other.", "HALO_NET_COOP_PLAYER_COLLISIONS"),
+        _setting("network.vehicle_riding", "boolean", False, "Host: the base setting: players standing on a moving "
+                 "vehicle are carried by it (co-op's options in Server Setup set it). In multiplayer each gametype's "
+                 "VEHICLE RIDING rule overrides it (a gametype without the rule is off), and a dedicated server's "
+                 "co-op entry may with +riding. A map's own choice still wins. Changes count from the next map.",
+                 "HALO_NET_VEHICLE_RIDING"),
         _setting("network.public_address", "string", "", "Hosting: the internet address joiners reach this machine "
                  "at, as host[:port].", "HALO_NET_PUBLIC_ADDRESS"),
         _setting("server.name", "string", "OpenCE Server", "The game's name in the lobby and the server browser: 15 "
@@ -368,6 +383,14 @@ def default_settings():
         _setting("server.team_start", "string", "one", "A team game: \"one\" starts with one team's players, "
                  "\"both\" waits for a player on each team, \"skip\" skips team games while one player waits.",
                  "HALO_SERVER_TEAM_START", choices=["one", "both", "skip"]),
+        _setting("server.one_team_ends_game", "boolean", False, "true: a team game ends as soon as only one team's "
+                 "players are in it, as the Xbox game's does. false: it goes on to its score or time limit.",
+                 "HALO_SERVER_ONE_TEAM_ENDS_GAME"),
+        _setting("server.team_switch", "boolean", True, "A player in a team game may say \"!switch\" in the chat to "
+                 "change teams (not in Infection; with auto team balance, only to the smaller team).",
+                 "HALO_SERVER_TEAM_SWITCH"),
+        _setting("server.team_switch_cooldown_seconds", "integer", 30, "Seconds a player waits after a !switch "
+                 "before another.", "HALO_SERVER_TEAM_SWITCH_COOLDOWN_SECONDS", low=0, high=3600),
         _setting("server.motd", "string", "", "A notice each machine is shown as it joins (127 characters); empty "
                  "for none.", "HALO_SERVER_MOTD"),
         _setting("server.frame_rate", "integer", 60, "Frames a second (30 to 120); the game's ticks stay 30 a second.",
@@ -436,10 +459,20 @@ def default_settings():
                  choices=["majority", "anyone"]),
         _setting("server.coop_bsp_switch_cooldown_seconds", "integer", 15, "The seconds after a loading zone's "
                  "switch before another may.", "HALO_SERVER_COOP_BSP_SWITCH_COOLDOWN_SECONDS", low=0, high=300),
+        _setting("server.vehicle_riding_override_gametype", "boolean", False, "True: on a dedicated server, "
+                 "turns the gametype's riding override off, so multiplayer uses network.vehicle_riding. A map's own "
+                 "choice still wins. Changes count from the next map.",
+                 "HALO_SERVER_VEHICLE_RIDING_OVERRIDE_GAMETYPE"),
+        _setting("server.enemy_vehicle_entry", "boolean", False, "Allow players to enter empty seats in vehicles "
+                 "occupied by opponents when server.enemy_vehicle_entry_override_gametype is true.",
+                 "HALO_SERVER_ENEMY_VEHICLE_ENTRY"),
+        _setting("server.enemy_vehicle_entry_override_gametype", "boolean", False, "Use server.enemy_vehicle_entry "
+                 "in place of the gametype's ENEMY VEHICLE ENTRY rule in multiplayer. Changes count from the next map.",
+                 "HALO_SERVER_ENEMY_VEHICLE_ENTRY_OVERRIDE_GAMETYPE"),
         _setting("server.map_vote", "boolean", False, "The players vote for the next game in the lobby.",
                  "HALO_SERVER_MAP_VOTE"),
         _setting("server.map_vote_choices", "integer", 4, "The entries a map vote offers.",
-                 "HALO_SERVER_MAP_VOTE_CHOICES", low=2, high=8),
+                 "HALO_SERVER_MAP_VOTE_CHOICES", low=2, high=6),
         _setting("server.map_vote_seconds", "integer", 20, "How long a map vote runs.", "HALO_SERVER_MAP_VOTE_SECONDS",
                  low=5, high=120),
     ]
@@ -714,6 +747,7 @@ class Player:
         self.joined = int(time.time())
         self.muted_until = None
         self.muted = False
+        self.op = False
         self.address = f"203.0.113.{10 + machine}"
         self.hwid = hashlib.sha256(name.encode()).hexdigest()[:32]
         # (its Discord account: a verified one's, a pass that checked, for every other machine; else what it says)
@@ -731,7 +765,8 @@ class Player:
         hardware id for the owner (or with server.log_addresses)"""
         value = {"slot": self.slot, "name": self.name, "team": self.team, "score": self.score, "kills": self.kills,
                  "deaths": self.deaths, "assists": self.assists, "ping": self.ping if playing else None,
-                 "machine": self.machine, "joined": self.joined, "muted": self.muted, "client": self.client}
+                 "machine": self.machine, "joined": self.joined, "muted": self.muted, "op": self.op,
+                 "client": self.client}
         if addresses:
             value.update(address=self.address, hwid=self.hwid, discord_id=self.discord_id,
                          discord_name=self.discord_name, discord_verified=self.discord_verified)
@@ -785,6 +820,10 @@ COMMANDS = [
     ("sv_vpn_fetch", None, "admin", "", "fetches the master servers' netlists now"),
     ("mute", None, "moderator", "<player> [minutes]", "mutes a player's chat and voice for everyone"),
     ("unmute", None, "moderator", "<player>", "unmutes a player"),
+    ("sv_op", "op", "admin", "<player>",
+     "makes a player an OP, with a code of their own (said back): no vote kicks them, and they have the chat's commands"),
+    ("sv_deop", "deop", "admin", "<player|#number|name>", "makes an OP a player again"),
+    ("sv_ops", None, "admin", "", "ops.txt's OPs"),
     ("sv_map", None, "moderator", "<map> [gametype]", "plays that game now (the rotation goes on after)"),
     ("sv_map_next", "sv_next", "moderator", "", "ends the game, no scores, and plays the next"),
     ("sv_end_game", None, "moderator", "", "ends the game: its scores, then the next"),
@@ -845,6 +884,7 @@ class Sim:
         self.log_lines = deque(maxlen=LOG_RING)
         self.connections = []
         self.players = {}
+        self.ops = []
         self.next_machine = 1
         self.names = deque(PLAYER_NAMES)
         self.gametype_files = dict(GAMETYPE_FILES)
@@ -1565,6 +1605,55 @@ class Sim:
             raise Failed("tell: give a player and the text")
         self.find_player("tell", words[1])
         return self.notice(printable_text(rest_after_words(line, 2), NOTICE_SIZE))
+
+    def c_sv_op(self, line, words, role):
+        if len(words) < 2:
+            raise Failed("sv_op: give a player's slot (sv_players) or name")
+        player = self.find_player("sv_op", words[1])
+        again = player.op
+        # (a code of the server's letters; the list keeps its hash, the
+        # player's machine the hash it signed in with)
+        code = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(10))
+        digest = hashlib.sha256(code.encode()).hexdigest()
+        self.ops = [op for op in self.ops if op["name"].lower() != player.name.lower()]
+        self.ops.append({"hash": digest, "name": player.name})
+        player.op = True
+        if again:
+            self.log("info", "moderation", f"{player.name} has a new OP code ({role})")
+        else:
+            self.log("info", "moderation", f"{player.name} is an OP now ({role})")
+            self.moderation_event("op", player.name, role)
+        said = "has a new code, the old one no more" if again else "is an OP"
+        return [f"sv_op: {player.name} {said}; their code is {code} (they say !op {code} in the chat after joining)"]
+
+    def c_sv_deop(self, line, words, role):
+        if len(words) < 2:
+            raise Failed("sv_deop: give a player, or an OP's #number or name (sv_ops)")
+        target = words[1]
+        found = None
+        if target.startswith("#"):
+            if target[1:].isdigit() and int(target[1:]) < len(self.ops):
+                found = self.ops[int(target[1:])]
+        else:
+            if not target[0].isdigit():
+                found = next((op for op in self.ops if op["name"].lower() == target.lower()), None)
+            if not found:
+                player = self.find_player("sv_deop", target)
+                found = next((op for op in self.ops if player.op and op["name"].lower() == player.name.lower()), None)
+        if not found:
+            raise Failed(f"sv_deop: {target} is not an OP (sv_ops lists them)")
+        self.ops.remove(found)
+        for player in self.players.values():
+            if player.name.lower() == found["name"].lower():
+                player.op = False
+        self.log("info", "moderation", f"{found['name']} is no OP now ({role})")
+        self.moderation_event("deop", found["name"], role)
+        return []
+
+    def c_sv_ops(self, line, words, role):
+        if not self.ops:
+            return ["no OPs (sv_op <player> makes one)"]
+        return [f"#{index} {op['name']}" for index, op in enumerate(self.ops)]
 
     def c_kick(self, line, words, role):
         if len(words) < 2:
@@ -2404,6 +2493,7 @@ def h_players(api, request, session, body):
     return Response(200, {"ok": True, "players": api.sim.players_json(session.role)})
 
 
+@route("POST", r"/api/players/(\d{1,3})/(op|deop)", "admin")
 @route("POST", r"/api/players/(\d{1,3})/(kick|ban|mute|unmute|tell)", "moderator")
 def h_player_action(api, request, session, body, slot, action):
     sim = api.sim
@@ -2472,8 +2562,9 @@ def h_rotation_next(api, request, session, body):
 @route("POST", r"/api/rotation/play", "moderator")
 def h_rotation_play(api, request, session, body):
     map_text = body.get("map")
-    if not isinstance(map_text, str) or not map_text or " " in map_text or '"' in map_text:
-        raise CommandError("schema", "map is needed (no spaces)", field="map")
+    if not isinstance(map_text, str) or not map_text or len(map_text) > 255 or " " in map_text or '"' in map_text:
+        raise CommandError("schema", "map is needed: a map or a rotation entry, 255 characters at most, with no spaces",
+                           field="map")
     gametype = body.get("gametype") if isinstance(body.get("gametype"), str) else ""
     if " " in gametype or '"' in gametype:
         raise CommandError("schema", "a gametype holds no space", field="gametype")

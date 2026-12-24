@@ -119,6 +119,7 @@ symbols in this file:
 
 #include "controller_remap.h" /* port: port/linux/game/controller_remap_game.c */
 #include "director.h"
+#include "mcc_camera.h" /* port: port/linux/game/mcc_camera.c */
 
 #include "camera_scripting.h"
 #include "dead_camera.h"
@@ -132,6 +133,9 @@ symbols in this file:
 #include "orbiting_camera.h"
 
 #include "editor/editor_stubs.h"
+#include "game/game.h" /* port: game_connection */
+#include "custom_edition_cache.h" /* port: port/linux/game/custom_edition_cache.c */
+#include "game/game_engine.h"
 #include "game/players.h"
 #include "input/input.h"
 #include "main/console.h"
@@ -266,6 +270,7 @@ void director_dispose_from_old_map(
 	short local_player_index;
 
 	controller_remap_reset(); /* port: release held actions and camera context between maps */
+	sound_listener_motion_reset(NONE); /* port: discard motion across map unload */
 
 	for (local_player_index = 0; local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; local_player_index++)
 	{
@@ -306,11 +311,33 @@ boolean director_inhibited_input(
 	return director_get(local_player_index)->inhibited_input;
 }
 
+/* port: the unit whose motion the camera follows: the player's own in first
+person or behind it, the one a dead player watches; NONE for a scripted,
+editor or flying camera. For the sounds' Doppler effect (sound_manager.c). */
+long director_get_followed_unit(
+	short local_player_index)
+{
+	struct director *director = director_get(local_player_index);
+
+	if (*director_camera_scripted)
+		return NONE;
+	if (director->camera_proc == (director_camera_update_proc)first_person_camera_update ||
+		director->camera_proc == (director_camera_update_proc)following_camera_update)
+		return player_control_get_unit_index(local_player_index);
+	if (director->camera_proc == (director_camera_update_proc)dead_camera_update)
+		return ((struct dead_camera *)director->camera_data)->unit_index;
+	return NONE;
+}
+
 director_perspective director_get_perspective(
 	short local_player_index)
 {
 	struct director *camera;
 
+	/* port: a Custom Edition mirror draws the world weapon and its
+	   lights. render_player_frame gives that view no local director. */
+	if (local_player_index == NONE && custom_edition_cache_tags_loaded())
+		return _director_perspective_third_person;
 	camera = director_get(local_player_index);
 
 	if (camera->camera_proc == first_person_camera_update)
@@ -382,6 +409,14 @@ short director_desired_perspective(
 			following = TRUE;
 	}
 
+	/* port: MCC weapon cameras must select the same perspective for display
+	 * and deterministic aiming. The adapter leaves legacy maps and seats alone. */
+	if (mcc_camera_weapon_following(unit_index))
+	{
+		*perspective = _director_perspective_third_person;
+		following = TRUE;
+	}
+
 	return following;
 }
 
@@ -433,6 +468,7 @@ static void director_set_camera(
 	struct director *director = director_get(local_player_index);
 
 	director->camera_proc = camera_proc;
+	sound_listener_motion_reset(local_player_index); /* port: camera selection is not listener motion */
 	director->debug_input_scale = 1.f;
 	director->debug_controls = FALSE;
 	if (interpolate)
@@ -735,7 +771,8 @@ static void director_choose_camera_game(
 		/* port: and a network co-op player who hasn't spawned yet, waiting for
 		the level's first checkpoint, watches too */
 		boolean use_dead_camera = player->unit_index == NONE &&
-			(player->statistics.deaths > 0 || players_coop_waiting_to_start(player_index));
+			(player->statistics.deaths > 0 || players_coop_waiting_to_start(player_index) ||
+				(game_engine_running() && player->dead_unit_index != NONE));
 
 		/* (port: not a client in another's game, the host's rules: a flying
 		camera would see all of it, and one behind the player round its
@@ -747,18 +784,28 @@ static void director_choose_camera_game(
 			director_choose_game_perspective(local_player_index, initialize);
 			if (use_dead_camera)
 			{
-				/* port: a dead network co-op player watches a living teammate
-				(port/linux/game/coop_spectate.c), or its own body if nobody is alive */
-				long watched_unit_index = coop_spectating() ? coop_spectate_unit(local_player_index) : NONE;
+				/* port: a dead network co-op player watches its own body for a few
+				seconds, then a living teammate (port/linux/game/coop_spectate.c), or
+				the body still if nobody is alive */
+				boolean coop = coop_spectating();
+				long watched_unit_index = coop ? coop_spectate_unit(local_player_index) : NONE;
+				/* port: NONE asks dead_camera_new for the body. A respawn and
+				another death can fall between frames, leaving the camera on
+				the last teammate. Compare the actual target in either case. */
+				long target_unit_index = watched_unit_index != NONE ? watched_unit_index : player->dead_unit_index;
 
 				if (director->camera_proc != (director_camera_update_proc)dead_camera_update ||
-					(watched_unit_index != NONE &&
-						((struct dead_camera *)director->camera_data)->unit_index != watched_unit_index))
+					(coop && ((struct dead_camera *)director->camera_data)->unit_index != target_unit_index))
 				{
 					dead_camera_new(
 						(struct dead_camera *)director->camera_data,
 						local_player_index,
 						watched_unit_index);
+					/* port: and in network co-op the camera stays on the body until
+					coop_spectate_unit moves it to a teammate, rather than going round
+					the living itself */
+					if (coop)
+						((struct dead_camera *)director->camera_data)->switch_timer = FLT_MAX;
 					director_set_camera(
 						local_player_index,
 						(director_camera_update_proc)dead_camera_update,
@@ -875,8 +922,9 @@ static boolean director_update_controls(
 			last_ticks[local_player_index] = ticks;
 		}
 
-		/* port: a debug binding must not also cycle the camera. */
-		if (remapped) switch_camera = FALSE;
+		/* port: cycle the camera from its physical binding in every context;
+		 * the director's existing camera selection still enforces permissions. */
+		if (remapped) switch_camera = controller_remap_camera_cycle((short)player_index, director_camera_switch_fast);
 		if (director->camera_proc !=
 				(director_camera_update_proc)first_person_camera_update &&
 			director->camera_proc !=
@@ -1044,6 +1092,7 @@ void director_initialize_for_new_map(
 {
 	short local_player_index;
 
+	sound_listener_motion_reset(NONE); /* port: also called when restoring a saved game */
 	controller_remap_reset(); /* port: release held actions and camera context between maps */
 
 	director_globals.game_mode = game_in_editor() ? _director_mode_editor : _director_mode_game;
@@ -1145,9 +1194,48 @@ void director_update(
 
 			observer_set_camera(local_player_index, &director->command);
 		}
+		/* port: a host with no player of its own runs the scripts' camera all
+		the same, without a player's controls or choice of camera
+		(director_unattended_scripted_camera) */
+		else if (director_unattended_scripted_camera(local_player_index))
+		{
+			struct camera_control controls;
+			struct observer_command command;
+			struct director *director = director_get(local_player_index);
+
+			csmemset(&controls, 0, sizeof(controls));
+			controls.local_player_index = local_player_index;
+			controls.seconds_elapsed = time_delta_sec;
+			csmemset(&command, 0, sizeof(command));
+			if (director->camera_proc == (director_camera_update_proc)scripted_camera_update)
+			{
+				director->camera_proc(
+					director->camera_data,
+					&controls,
+					&command);
+			}
+			if (TEST_FLAG(command.flags, _observer_command_valid_bit))
+				director->command = command;
+			else
+				SET_FLAG(director->command.flags, _observer_command_valid_bit, FALSE);
+			observer_set_camera(local_player_index, &director->command);
+		}
 	}
 
 	return;
+}
+
+/* port: a dedicated server has no local player, so no director or observer
+ran for it, and a cutscene's camera never left the world's origin: its co-op
+clients, shown the host's camera (network_coop.c), watched that. The first
+observer films the scripts' camera for it, as a host's first local player's
+does, while they have the camera (camera_control) */
+boolean director_unattended_scripted_camera(
+	short local_player_index)
+{
+	return local_player_index == 0 && *director_camera_scripted &&
+		local_player_get_next(NONE) == NONE &&
+		game_connection() == _game_connection_network_server;
 }
 
 void director_initialize_for_saved_game(

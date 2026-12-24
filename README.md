@@ -81,7 +81,8 @@ Evolved for the original Xbox.
 
 ### Setting up the game
 
-1. Start SilentCartographer (`halo.exe` on Windows, `halo` on Linux).
+1. Start SilentCartographer (`OpenCE.exe` on Windows, `opence` on Linux; the
+   earlier `halo.exe` and `halo` still start it).
 2. At the first start it asks for your disc image. Select it.
 3. It copies the `maps/` folder out of the image, then the game starts.
    Nothing is uploaded anywhere.
@@ -124,7 +125,7 @@ American (NTSC) maps play, so players of both versions can play together.
   [docs/dedicated_server.md](docs/dedicated_server.md)).
 - A new netcode: each machine moves its own player at once, and the host
   decides for the game (refer to [port/linux/NETCODE.md](port/linux/NETCODE.md)).
-- New gametypes: SWAT, Infection, Gun Game and Hardcore, and bots for local
+- New gametypes: SWAT, Infection, Gun Game, Headhunter and Hardcore, and bots for local
   multiplayer games.
 - Voice chat, text chat, a scoreboard that scrolls for large games, and
   kicking and banning players, or votes to kick.
@@ -143,6 +144,8 @@ American (NTSC) maps play, so players of both versions can play together.
 **Custom content**
 
 - Halo Custom Edition maps, played as Custom Edition plays them.
+- Halo 1 maps and campaigns of The Master Chief Collection, Workshop maps
+  included (experimental; refer to "MCC maps", below).
 - Mods: folders of Halo PC tag files (texture, sound, text and model
   packs) that play over the maps on your own machine. The main menu's Mods
   turns them on and off and sets their order (refer to
@@ -176,6 +179,21 @@ Infinity, Timberland and Gephyrophobia) are not in the Xbox game: copy them
 from your Custom Edition install's `maps` folder too, or point the game at
 the install. Maps that need OpenSauce cannot be played. Refer to
 [docs/custom_edition_caches.md](docs/custom_edition_caches.md).
+
+## MCC maps
+
+Halo 1 maps and campaigns of The Master Chief Collection (MCC) can be
+played too. This is experimental: some maps or scripted features may not
+work correctly.
+
+- **Windows and Linux:** the game finds the MCC and the Halo 1 Workshop maps
+  that Steam has installed.
+- **Android:** sign in with a Steam account that owns the MCC, and download
+  them in the game (refer to [docs/steam_workshop.md](docs/steam_workshop.md)).
+- **Or copy them in:** put a whole Workshop package's folder in `mcc_maps`,
+  beside `maps`.
+
+Refer to [docs/mcc_maps.md](docs/mcc_maps.md).
 
 ## Platform guides and building
 
